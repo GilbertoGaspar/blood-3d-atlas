@@ -3,6 +3,7 @@
 **462 KB native .exe** · **Zero external DLLs** · **~330 ms cold start** · **240 FPS** · **49 ms blood check**
 
 <p align="center"><img src="docs/preview.gif" alt="Blood 3D Atlas — animated turntable preview" width="800"></p>
+<p align="center"><a href="docs/preview.mp4">Watch full 1280×720 @ 120 FPS MP4 video</a></p>
 
 A native Windows 3D interactive dungeon & model atlas written in [Blood](https://github.com/anomalyco/blood) (`v0.0.24`) with a zero-dependency Win32 + OpenGL renderer and a pure-Blood Wavefront `.obj`/`.mtl` + `atlas.json` loader.
 
