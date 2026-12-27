@@ -252,6 +252,11 @@ static LRESULT CALLBACK win_gl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             g_left_down = 0;
             if (!g_right_down) ReleaseCapture();
             return 0;
+        case WM_CAPTURECHANGED:
+        case WM_KILLFOCUS:
+            g_left_down = 0;
+            g_right_down = 0;
+            return 0;
         case WM_RBUTTONDOWN: {
             int mx = (int)(int16_t)LOWORD(lp);
             int my = (int)(int16_t)HIWORD(lp);
@@ -564,6 +569,7 @@ int32_t win_gl_open(int32_t width, int32_t height, const char* title) {
         wc.lpszClassName = kWindowClassName;
         if (!RegisterClassA(&wc)) {
             if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+                win_gl_close();
                 return 0;
             }
         }
@@ -590,6 +596,7 @@ int32_t win_gl_open(int32_t width, int32_t height, const char* title) {
         NULL
     );
     if (!g_hwnd) {
+        win_gl_close();
         return 0;
     }
 
@@ -1166,7 +1173,8 @@ void win_gl_draw_ui(
     g_options_visible = st->show_options ? 1 : 0;
     g_ui_rect_count = 0;
 
-    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_LINE_BIT | GL_TEXTURE_BIT);
+    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_LINE_BIT | GL_TEXTURE_BIT | GL_POLYGON_BIT | GL_SCISSOR_BIT);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
@@ -1195,31 +1203,53 @@ void win_gl_draw_ui(
         ui_fill_rect(0.0f, 0.0f, (float)w, 2.0f, 0.90f, 0.68f, 0.30f, 0.85f);
         ui_hline(0.0f, (float)w, tb_h - 1.0f, 0.32f, 0.38f, 0.50f, 0.55f);
 
-        // Right: Toolbar buttons (right-aligned) — lay out first to know remaining space for badge
+        // Left: Title (reserve space so toolbar buttons never collide with title)
+        const char* app_title = "BLOOD 3D ATLAS";
+        float title_w = font_measure_text(title_font, app_title);
+        float max_title_w = (float)w - 110.0f;
+        if (max_title_w < 40.0f) max_title_w = 40.0f;
+        char title_buf[32];
+        font_truncate_ellipsis(title_font, app_title, max_title_w, title_buf, sizeof(title_buf));
+        title_w = font_measure_text(title_font, title_buf);
+
+        glColor4f(0.98f, 0.84f, 0.52f, 1.0f);
+        ui_draw_text(title_font, 14.0f, (tb_h - title_font->line_height) * 0.5f + 1.0f, title_buf);
+
+        // Right: Toolbar buttons (always keep Options; draw optional buttons only if they clear the title)
+        float min_btn_x = 14.0f + title_w + 12.0f;
         float bx = (float)w - 10.0f;
         const float by = 6.0f;
         const float bh = 26.0f;
         const float gap = 6.0f;
 
         bx -= 78.0f;
+        if (bx < 4.0f) bx = 4.0f;
         ui_draw_button(bx, by, 78.0f, bh, "Options", UI_ACTION_TOGGLE_OPTIONS, st->show_options != 0);
-        bx -= (66.0f + gap);
-        ui_draw_button(bx, by, 66.0f, bh, "Reset", UI_ACTION_RESET_CAM, 0);
-        bx -= (74.0f + gap);
-        ui_draw_button(bx, by, 74.0f, bh, "Default", UI_ACTION_LOAD_DEFAULT, 0);
-        bx -= (100.0f + gap);
-        ui_draw_button(bx, by, 100.0f, bh, "Open Folder", UI_ACTION_OPEN_FOLDER, 0);
-        bx -= (86.0f + gap);
-        ui_draw_button(bx, by, 86.0f, bh, "Open File", UI_ACTION_OPEN_FILE, 0);
         float toolbar_buttons_left = bx;
 
-        // Left: Title + dynamic truncated Scene name badge
-        glColor4f(0.98f, 0.84f, 0.52f, 1.0f);
-        const char* app_title = "BLOOD 3D ATLAS";
-        ui_draw_text(title_font, 14.0f, (tb_h - title_font->line_height) * 0.5f + 1.0f, app_title);
+        if (bx - (66.0f + gap) >= min_btn_x) {
+            bx -= (66.0f + gap);
+            ui_draw_button(bx, by, 66.0f, bh, "Reset", UI_ACTION_RESET_CAM, 0);
+            toolbar_buttons_left = bx;
+        }
+        if (bx - (74.0f + gap) >= min_btn_x) {
+            bx -= (74.0f + gap);
+            ui_draw_button(bx, by, 74.0f, bh, "Default", UI_ACTION_LOAD_DEFAULT, 0);
+            toolbar_buttons_left = bx;
+        }
+        if (bx - (100.0f + gap) >= min_btn_x) {
+            bx -= (100.0f + gap);
+            ui_draw_button(bx, by, 100.0f, bh, "Open Folder", UI_ACTION_OPEN_FOLDER, 0);
+            toolbar_buttons_left = bx;
+        }
+        if (bx - (86.0f + gap) >= min_btn_x) {
+            bx -= (86.0f + gap);
+            ui_draw_button(bx, by, 86.0f, bh, "Open File", UI_ACTION_OPEN_FILE, 0);
+            toolbar_buttons_left = bx;
+        }
 
+        // Dynamic truncated Scene name badge in remaining space between title and leftmost button
         const char* sname = (scene_name && scene_name[0] != '\0') ? scene_name : "KayKit Dungeon";
-        float title_w = font_measure_text(title_font, app_title);
         float badge_x = 14.0f + title_w + 14.0f;
         float avail_badge_w = toolbar_buttons_left - badge_x - 10.0f;
         if (avail_badge_w >= 54.0f) {
@@ -1236,38 +1266,41 @@ void win_gl_draw_ui(
             ui_draw_text(mono_font, badge_x + (badge_w - badge_txt_w) * 0.5f, 8.0f + (22.0f - mono_font->line_height) * 0.5f, badge_buf);
         }
 
-        // === 2. RIGHT-HAND OPTIONS PANEL (260px wide, responsive vertical spacing) ===
+        // === 2. RIGHT-HAND OPTIONS PANEL (260px wide, responsive vertical spacing + scissor clip) ===
         const float pw = 260.0f;
         if (st->show_options) {
             const float px = (float)w - pw;
             const float py = tb_h;
             const int compact = (h < 630) ? 1 : 0;
+            const int ultra_compact = (h < 520) ? 1 : 0;
+            const int show_tip = (h >= 510) ? 1 : 0;
 
             const float pad_x = 12.0f;
-            const float pad_top = compact ? 7.0f : 10.0f;
-            const float pad_bot = compact ? 8.0f : 11.0f;
-            const float btn_h = compact ? 21.0f : 26.0f;
-            const float btn_gap = compact ? 3.0f : 5.0f;
-            const float row_h = compact ? 20.0f : 24.0f;
-            const float row_gap = 2.0f;
+            const float pad_top = ultra_compact ? 5.0f : (compact ? 7.0f : 10.0f);
+            const float pad_bot = ultra_compact ? 6.0f : (compact ? 8.0f : 11.0f);
+            const float btn_h = ultra_compact ? 19.0f : (compact ? 21.0f : 26.0f);
+            const float btn_gap = ultra_compact ? 2.0f : (compact ? 3.0f : 5.0f);
+            const float row_h = ultra_compact ? 18.0f : (compact ? 20.0f : 24.0f);
+            const float row_gap = ultra_compact ? 1.0f : 2.0f;
             const float hdr_line_gap = compact ? 2.0f : 3.0f;
-            const float hdr_after_gap = compact ? 4.0f : 7.0f;
-            const float sec_gap = compact ? 6.0f : 11.0f;
-            const float info_gap = compact ? 2.0f : 3.0f;
+            const float hdr_after_gap = ultra_compact ? 3.0f : (compact ? 4.0f : 7.0f);
+            const float sec_gap = ultra_compact ? 4.0f : (compact ? 6.0f : 11.0f);
+            const float info_gap = ultra_compact ? 1.0f : (compact ? 2.0f : 3.0f);
             const float ui_lh = ui_font->line_height > 1.0f ? ui_font->line_height : 14.0f;
             const float mono_lh = mono_font->line_height > 1.0f ? mono_font->line_height : 13.0f;
             const float hdr_h = ui_lh + hdr_line_gap + hdr_after_gap;
 
             // Compute exact required panel height so INFO is never clipped
             float ph = pad_top;
-            ph += hdr_h + 3.0f * btn_h + 2.0f * btn_gap + (compact ? 2.0f : 4.0f) + mono_lh + sec_gap; // SCENE
-            ph += hdr_h + btn_h + sec_gap;                                                              // FLOORS
-            ph += hdr_h + 5.0f * row_h + 4.0f * row_gap + sec_gap;                                      // DISPLAY
-            ph += hdr_h + 2.0f * btn_h + btn_gap + sec_gap;                                             // CAMERA PRESETS
-            ph += hdr_h + 3.0f * mono_lh + 2.0f * info_gap + pad_bot;                                   // INFO
+            ph += hdr_h + 3.0f * btn_h + 2.0f * btn_gap + (show_tip ? ((compact ? 2.0f : 4.0f) + mono_lh) : 0.0f) + sec_gap; // SCENE
+            ph += hdr_h + btn_h + sec_gap;                                                                                    // FLOORS
+            ph += hdr_h + 5.0f * row_h + 4.0f * row_gap + sec_gap;                                                            // DISPLAY
+            ph += hdr_h + 2.0f * btn_h + btn_gap + sec_gap;                                                                   // CAMERA PRESETS
+            ph += hdr_h + 3.0f * mono_lh + 2.0f * info_gap + pad_bot;                                                         // INFO
             if (py + ph > (float)h) {
                 ph = (float)h - py;
             }
+            if (ph < 16.0f) ph = 16.0f;
 
             g_panel_x = px;
             g_panel_y = py;
@@ -1277,81 +1310,127 @@ void win_gl_draw_ui(
             ui_fill_rect(px, py, pw, ph, 0.055f, 0.063f, 0.094f, 0.88f);
             ui_stroke_rect(px, py, pw, ph, 0.30f, 0.36f, 0.48f, 0.50f);
 
+            // Scissor-clip all panel contents strictly inside the panel border
+            float panel_bottom = py + ph - 2.0f;
+            GLint sc_x = (GLint)(px + 1.0f);
+            GLint sc_y = (GLint)((float)h - (py + ph - 1.0f));
+            GLsizei sc_w = (GLsizei)(pw - 2.0f);
+            GLsizei sc_h = (GLsizei)(ph - 2.0f);
+            if (sc_x < 0) sc_x = 0;
+            if (sc_y < 0) sc_y = 0;
+            if (sc_w > 0 && sc_h > 0) {
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(sc_x, sc_y, sc_w, sc_h);
+            }
+
             const float inner_x = px + pad_x;
             const float inner_w = pw - pad_x * 2.0f;
             float cy = py + pad_top;
 
             // -- SECTION: SCENE --
-            glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
-            ui_draw_text(ui_font, inner_x, cy, "SCENE");
-            cy += ui_lh + hdr_line_gap;
-            ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += hdr_after_gap;
-
-            ui_draw_button(inner_x, cy, inner_w, btn_h, "Open .OBJ / atlas.json", UI_ACTION_OPEN_FILE, 0);
+            if (cy + ui_lh <= panel_bottom) {
+                glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
+                ui_draw_text(ui_font, inner_x, cy, "SCENE");
+                cy += ui_lh + hdr_line_gap;
+                ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
+                cy += hdr_after_gap;
+            }
+            if (cy + btn_h <= panel_bottom) {
+                ui_draw_button(inner_x, cy, inner_w, btn_h, "Open .OBJ / atlas.json", UI_ACTION_OPEN_FILE, 0);
+            }
             cy += btn_h + btn_gap;
-            ui_draw_button(inner_x, cy, inner_w, btn_h, "Open Folder...", UI_ACTION_OPEN_FOLDER, 0);
+            if (cy + btn_h <= panel_bottom) {
+                ui_draw_button(inner_x, cy, inner_w, btn_h, "Open Folder...", UI_ACTION_OPEN_FOLDER, 0);
+            }
             cy += btn_h + btn_gap;
-            ui_draw_button(inner_x, cy, inner_w, btn_h, "Built-in Dungeon", UI_ACTION_LOAD_DEFAULT, 0);
-            cy += btn_h + (compact ? 2.0f : 4.0f);
-
-            glColor4f(0.56f, 0.62f, 0.74f, 0.85f);
-            ui_draw_text(mono_font, inner_x + 2.0f, cy, "Tip: Drag & drop files here");
-            cy += mono_lh + sec_gap;
+            if (cy + btn_h <= panel_bottom) {
+                ui_draw_button(inner_x, cy, inner_w, btn_h, "Built-in Dungeon", UI_ACTION_LOAD_DEFAULT, 0);
+            }
+            cy += btn_h;
+            if (show_tip) {
+                cy += (compact ? 2.0f : 4.0f);
+                if (cy + mono_lh <= panel_bottom) {
+                    glColor4f(0.56f, 0.62f, 0.74f, 0.85f);
+                    ui_draw_text(mono_font, inner_x + 2.0f, cy, "Tip: Drag & drop files here");
+                }
+                cy += mono_lh;
+            }
+            cy += sec_gap;
 
             // -- SECTION: FLOORS --
-            glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
-            ui_draw_text(ui_font, inner_x, cy, "FLOORS");
-            cy += ui_lh + hdr_line_gap;
-            ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += hdr_after_gap;
-
-            float seg_gap = 6.0f;
-            float seg_w = (inner_w - seg_gap * 2.0f) / 3.0f;
-            ui_draw_button(inner_x, cy, seg_w, btn_h, "All", UI_ACTION_FLOOR_ALL, st->floor_filter == 0);
-            ui_draw_button(inner_x + seg_w + seg_gap, cy, seg_w, btn_h, "1", UI_ACTION_FLOOR_1, st->floor_filter == 1);
-            ui_draw_button(inner_x + (seg_w + seg_gap) * 2.0f, cy, seg_w, btn_h, "2", UI_ACTION_FLOOR_2, st->floor_filter == 2);
+            if (cy + ui_lh <= panel_bottom) {
+                glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
+                ui_draw_text(ui_font, inner_x, cy, "FLOORS");
+                cy += ui_lh + hdr_line_gap;
+                ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
+                cy += hdr_after_gap;
+            }
+            if (cy + btn_h <= panel_bottom) {
+                float seg_gap = 6.0f;
+                float seg_w = (inner_w - seg_gap * 2.0f) / 3.0f;
+                ui_draw_button(inner_x, cy, seg_w, btn_h, "All", UI_ACTION_FLOOR_ALL, st->floor_filter == 0);
+                ui_draw_button(inner_x + seg_w + seg_gap, cy, seg_w, btn_h, "1", UI_ACTION_FLOOR_1, st->floor_filter == 1);
+                ui_draw_button(inner_x + (seg_w + seg_gap) * 2.0f, cy, seg_w, btn_h, "2", UI_ACTION_FLOOR_2, st->floor_filter == 2);
+            }
             cy += btn_h + sec_gap;
 
             // -- SECTION: DISPLAY --
-            glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
-            ui_draw_text(ui_font, inner_x, cy, "DISPLAY");
-            cy += ui_lh + hdr_line_gap;
-            ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += hdr_after_gap;
-
-            ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "3D Markers", UI_ACTION_TOGGLE_MARKERS, st->markers_on != 0);
+            if (cy + ui_lh <= panel_bottom) {
+                glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
+                ui_draw_text(ui_font, inner_x, cy, "DISPLAY");
+                cy += ui_lh + hdr_line_gap;
+                ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
+                cy += hdr_after_gap;
+            }
+            if (cy + row_h <= panel_bottom) {
+                ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "3D Markers", UI_ACTION_TOGGLE_MARKERS, st->markers_on != 0);
+            }
             cy += row_h + row_gap;
-            ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Floor Grid", UI_ACTION_TOGGLE_GRID, st->show_grid != 0);
+            if (cy + row_h <= panel_bottom) {
+                ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Floor Grid", UI_ACTION_TOGGLE_GRID, st->show_grid != 0);
+            }
             cy += row_h + row_gap;
-            ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Wireframe", UI_ACTION_TOGGLE_WIREFRAME, st->wireframe != 0);
+            if (cy + row_h <= panel_bottom) {
+                ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Wireframe", UI_ACTION_TOGGLE_WIREFRAME, st->wireframe != 0);
+            }
             cy += row_h + row_gap;
-            ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Auto-Rotate", UI_ACTION_TOGGLE_AUTOROT, st->auto_rotate != 0);
+            if (cy + row_h <= panel_bottom) {
+                ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Auto-Rotate", UI_ACTION_TOGGLE_AUTOROT, st->auto_rotate != 0);
+            }
             cy += row_h + row_gap;
-            ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Controls Bar", UI_ACTION_TOGGLE_CONTROLS, st->show_controls != 0);
+            if (cy + row_h <= panel_bottom) {
+                ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Controls Bar", UI_ACTION_TOGGLE_CONTROLS, st->show_controls != 0);
+            }
             cy += row_h + sec_gap;
 
             // -- SECTION: CAMERA PRESETS --
-            glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
-            ui_draw_text(ui_font, inner_x, cy, "CAMERA PRESETS");
-            cy += ui_lh + hdr_line_gap;
-            ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += hdr_after_gap;
-
+            if (cy + ui_lh <= panel_bottom) {
+                glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
+                ui_draw_text(ui_font, inner_x, cy, "CAMERA PRESETS");
+                cy += ui_lh + hdr_line_gap;
+                ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
+                cy += hdr_after_gap;
+            }
             float half_w = (inner_w - 6.0f) * 0.5f;
-            ui_draw_button(inner_x, cy, half_w, btn_h, "Isometric", UI_ACTION_CAM_ISO, 0);
-            ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, btn_h, "Top-Down", UI_ACTION_CAM_TOP, 0);
+            if (cy + btn_h <= panel_bottom) {
+                ui_draw_button(inner_x, cy, half_w, btn_h, "Isometric", UI_ACTION_CAM_ISO, 0);
+                ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, btn_h, "Top-Down", UI_ACTION_CAM_TOP, 0);
+            }
             cy += btn_h + btn_gap;
-            ui_draw_button(inner_x, cy, half_w, btn_h, "Front", UI_ACTION_CAM_FRONT, 0);
-            ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, btn_h, "Reset", UI_ACTION_RESET_CAM, 0);
+            if (cy + btn_h <= panel_bottom) {
+                ui_draw_button(inner_x, cy, half_w, btn_h, "Front", UI_ACTION_CAM_FRONT, 0);
+                ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, btn_h, "Reset", UI_ACTION_RESET_CAM, 0);
+            }
             cy += btn_h + sec_gap;
 
             // -- SECTION: INFO --
-            glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
-            ui_draw_text(ui_font, inner_x, cy, "INFO");
-            cy += ui_lh + hdr_line_gap;
-            ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += hdr_after_gap;
+            if (cy + ui_lh <= panel_bottom) {
+                glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
+                ui_draw_text(ui_font, inner_x, cy, "INFO");
+                cy += ui_lh + hdr_line_gap;
+                ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
+                cy += hdr_after_gap;
+            }
 
             char info1_raw[160];
             char info1[160];
@@ -1363,11 +1442,19 @@ void win_gl_draw_ui(
             snprintf(info3, sizeof(info3), "Markers: %d  |  FPS: %d", st->marker_count, st->fps);
 
             glColor4f(0.80f, 0.85f, 0.94f, 0.94f);
-            ui_draw_text(mono_font, inner_x, cy, info1);
+            if (cy + mono_lh <= panel_bottom) {
+                ui_draw_text(mono_font, inner_x, cy, info1);
+            }
             cy += mono_lh + info_gap;
-            ui_draw_text(mono_font, inner_x, cy, info2);
+            if (cy + mono_lh <= panel_bottom) {
+                ui_draw_text(mono_font, inner_x, cy, info2);
+            }
             cy += mono_lh + info_gap;
-            ui_draw_text(mono_font, inner_x, cy, info3);
+            if (cy + mono_lh <= panel_bottom) {
+                ui_draw_text(mono_font, inner_x, cy, info3);
+            }
+
+            glDisable(GL_SCISSOR_TEST);
         }
 
         // === 3. COMPACT BOTTOM-LEFT CONTROLS STRIP (viewport-aware, never collides with Options panel) ===
