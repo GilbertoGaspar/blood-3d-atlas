@@ -33,10 +33,19 @@ priv fn split_ws(line: str) -> Vec<str> {
     out
 }
 
+pub fn strip_utf8_bom(s: str) -> str {
+    if s.len() >= 3 && s.byte(0) == 239 && s.byte(1) == 187 && s.byte(2) == 191 {
+        s[3..s.len()].clone()
+    } else {
+        s.clone()
+    }
+}
+
 pub fn parse_mtl(text: str) -> Map<str, ColorRgb> {
     let mats: Map<str, ColorRgb> = Map.new()
     let current = ""
-    let lines = text.lines()
+    let clean = strip_utf8_bom(text)
+    let lines = clean.lines()
     for i in 0..lines.len() {
         let line = lines[i].trim()
         if line.is_empty() || line.starts_with("#") {
@@ -134,7 +143,8 @@ pub fn parse_obj_text(obj_text: str, materials: Map<str, ColorRgb>) -> Mesh fail
     let out: Vec<f32> = []
     let active_color = ColorRgb.white()
 
-    let lines = obj_text.lines()
+    let clean = strip_utf8_bom(obj_text)
+    let lines = clean.lines()
     for i in 0..lines.len() {
         let line = lines[i].trim()
         if line.is_empty() || line.starts_with("#") {
@@ -188,7 +198,8 @@ pub fn parse_obj_text(obj_text: str, materials: Map<str, ColorRgb>) -> Mesh fail
 }
 
 priv fn find_mtllib_name(obj_text: str) -> Option<str> {
-    let lines = obj_text.lines()
+    let clean = strip_utf8_bom(obj_text)
+    let lines = clean.lines()
     for i in 0..lines.len() {
         let line = lines[i].trim()
         if line.starts_with("mtllib ") {

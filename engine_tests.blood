@@ -153,8 +153,8 @@ test "scene load_path loads temp folder of objs and atlas.json" {
         assert(Scene.triangle_count(dir_scene, 0) == 2)
         assert(dir_scene.bounds.max_y >= 2.0)
 
-        // Adding atlas.json takes precedence and supports multi-floor + markers
-        let atlas = "{\"name\":\"Mini Keep\",\"pieces\":[{\"file\":\"a.obj\",\"x\":0,\"y\":0,\"z\":0,\"floor\":1},{\"file\":\"b.obj\",\"x\":2,\"y\":4,\"z\":0,\"floor\":2}],\"markers\":[{\"x\":1,\"y\":2,\"z\":0,\"size\":0.5,\"r\":1,\"g\":0.2,\"b\":0.2,\"floor\":1}]}"
+        // Adding atlas.json (including UTF-8 BOM) takes precedence and supports multi-floor + markers
+        let atlas = "\u{feff}{\"name\":\"Mini Keep\",\"pieces\":[{\"file\":\"a.obj\",\"x\":0,\"y\":0,\"z\":0,\"floor\":1},{\"file\":\"b.obj\",\"x\":2,\"y\":4,\"z\":0,\"floor\":2}],\"markers\":[{\"x\":1,\"y\":2,\"z\":0,\"size\":0.5,\"r\":1,\"g\":0.2,\"b\":0.2,\"floor\":1}]}"
         let atlas_path = tmp.join("atlas.json")?
         std.sys.write_text(atlas_path, atlas)?
 
