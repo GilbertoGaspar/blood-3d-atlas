@@ -9,6 +9,7 @@ pub struct WinGlInput {
     pub key_mask: u32
     pub floor_cmd: i32
     pub toggle_markers: i32
+    pub toggle_hud: i32
     pub reset_cam: i32
     pub width: i32
     pub height: i32
@@ -25,6 +26,7 @@ pub fn WinGlInput.zero() -> WinGlInput {
         key_mask: 0,
         floor_cmd: -1,
         toggle_markers: 0,
+        toggle_hud: 0,
         reset_cam: 0,
         width: 1280,
         height: 720,
@@ -58,6 +60,13 @@ pub extern service WinGl {
         b: f32,
         pulse: f32,
     ) -> () = "win_gl_draw_marker"
+    fn draw_hud(
+        w: i32,
+        h: i32,
+        floor_filter: i32,
+        markers_on: i32,
+        show_hud: i32,
+    ) -> () = "win_gl_draw_hud"
     fn end_frame() -> () = "win_gl_end_frame"
     fn save_screenshot_bmp(path: std.ffi.CStr) -> i32 = "win_gl_save_screenshot_bmp"
     fn close() -> () = "win_gl_close"

@@ -18,6 +18,7 @@ typedef struct WinGlInput {
     uint32_t key_mask;
     int32_t floor_cmd;
     int32_t toggle_markers;
+    int32_t toggle_hud;
     int32_t reset_cam;
     int32_t width;
     int32_t height;
@@ -42,7 +43,11 @@ static float g_pan_dy = 0.0f;
 static float g_wheel = 0.0f;
 static int32_t g_floor_cmd = -1;
 static int32_t g_toggle_markers = 0;
+static int32_t g_toggle_hud = 0;
 static int32_t g_reset_cam = 0;
+
+static GLuint g_font_title_base = 0;
+static GLuint g_font_body_base = 0;
 
 static LARGE_INTEGER g_qpc_freq;
 static LARGE_INTEGER g_qpc_prev;
@@ -79,6 +84,8 @@ static LRESULT CALLBACK win_gl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     g_floor_cmd = 2;
                 } else if (wp == 'M') {
                     g_toggle_markers = 1;
+                } else if (wp == 'H') {
+                    g_toggle_hud = 1;
                 } else if (wp == 'R') {
                     g_reset_cam = 1;
                 }
@@ -170,8 +177,56 @@ static void win_gl_setup_gl_state(void) {
     glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 24.0f);
 }
 
+static void win_gl_init_fonts(void) {
+    if (!g_hdc) return;
+
+    HFONT title_font = CreateFontA(
+        -15, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas"
+    );
+    if (title_font) {
+        HFONT old_font = (HFONT)SelectObject(g_hdc, title_font);
+        g_font_title_base = glGenLists(96);
+        if (g_font_title_base != 0) {
+            if (!wglUseFontBitmapsA(g_hdc, 32, 96, g_font_title_base)) {
+                glDeleteLists(g_font_title_base, 96);
+                g_font_title_base = 0;
+            }
+        }
+        SelectObject(g_hdc, old_font);
+        DeleteObject(title_font);
+    }
+
+    HFONT body_font = CreateFontA(
+        -13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas"
+    );
+    if (body_font) {
+        HFONT old_font = (HFONT)SelectObject(g_hdc, body_font);
+        g_font_body_base = glGenLists(96);
+        if (g_font_body_base != 0) {
+            if (!wglUseFontBitmapsA(g_hdc, 32, 96, g_font_body_base)) {
+                glDeleteLists(g_font_body_base, 96);
+                g_font_body_base = 0;
+            }
+        }
+        SelectObject(g_hdc, old_font);
+        DeleteObject(body_font);
+    }
+}
+
 void win_gl_close(void) {
     if (g_hglrc) {
+        if (g_font_title_base != 0) {
+            glDeleteLists(g_font_title_base, 96);
+            g_font_title_base = 0;
+        }
+        if (g_font_body_base != 0) {
+            glDeleteLists(g_font_body_base, 96);
+            g_font_body_base = 0;
+        }
         wglMakeCurrent(NULL, NULL);
         wglDeleteContext(g_hglrc);
         g_hglrc = NULL;
@@ -280,6 +335,7 @@ int32_t win_gl_open(int32_t width, int32_t height, const char* title) {
     }
 
     win_gl_setup_gl_state();
+    win_gl_init_fonts();
 
     QueryPerformanceFrequency(&g_qpc_freq);
     QueryPerformanceCounter(&g_qpc_prev);
@@ -292,6 +348,7 @@ int32_t win_gl_open(int32_t width, int32_t height, const char* title) {
     g_wheel = 0.0f;
     g_floor_cmd = -1;
     g_toggle_markers = 0;
+    g_toggle_hud = 0;
     g_reset_cam = 0;
     g_running = 1;
 
@@ -340,6 +397,7 @@ int32_t win_gl_poll(WinGlInput* out) {
         out->key_mask = keys;
         out->floor_cmd = g_floor_cmd;
         out->toggle_markers = g_toggle_markers;
+        out->toggle_hud = g_toggle_hud;
         out->reset_cam = g_reset_cam;
         out->width = g_width;
         out->height = g_height;
@@ -352,6 +410,7 @@ int32_t win_gl_poll(WinGlInput* out) {
     g_wheel = 0.0f;
     g_floor_cmd = -1;
     g_toggle_markers = 0;
+    g_toggle_hud = 0;
     g_reset_cam = 0;
 
     return g_running;
@@ -581,6 +640,145 @@ void win_gl_draw_marker(
 
     glDisable(GL_BLEND);
     glEnable(GL_LIGHTING);
+}
+
+static void win_gl_draw_text(GLuint font_base, float x, float y, const char* text) {
+    if (font_base == 0 || !text) return;
+    size_t len = strlen(text);
+    if (len == 0) return;
+    glRasterPos2f(x, y);
+    glListBase(font_base - 32u);
+    glCallLists((GLsizei)len, GL_UNSIGNED_BYTE, text);
+}
+
+void win_gl_draw_hud(
+    int32_t w,
+    int32_t h,
+    int32_t floor_filter,
+    int32_t markers_on,
+    int32_t show_hud
+) {
+    if (w <= 0) w = g_width > 0 ? g_width : 1280;
+    if (h <= 0) h = g_height > 0 ? g_height : 720;
+
+    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_LINE_BIT | GL_LIST_BIT);
+
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(0.0, (double)w, (double)h, 0.0, -1.0, 1.0);
+
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_LIGHTING);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    if (show_hud != 0) {
+        const float px = 14.0f;
+        const float py = 14.0f;
+        const float pw = 510.0f;
+        const float ph = 112.0f;
+
+        // Translucent dark slate panel
+        glColor4f(0.05f, 0.06f, 0.10f, 0.78f);
+        glBegin(GL_QUADS);
+        glVertex2f(px,      py);
+        glVertex2f(px + pw, py);
+        glVertex2f(px + pw, py + ph);
+        glVertex2f(px,      py + ph);
+        glEnd();
+
+        // Warm gold top accent bar
+        glColor4f(0.92f, 0.72f, 0.34f, 0.92f);
+        glBegin(GL_QUADS);
+        glVertex2f(px,      py);
+        glVertex2f(px + pw, py);
+        glVertex2f(px + pw, py + 2.5f);
+        glVertex2f(px,      py + 2.5f);
+        glEnd();
+
+        // Subtle outer border
+        glLineWidth(1.0f);
+        glColor4f(0.45f, 0.54f, 0.70f, 0.45f);
+        glBegin(GL_LINE_LOOP);
+        glVertex2f(px + 0.5f,      py + 0.5f);
+        glVertex2f(px + pw - 0.5f, py + 0.5f);
+        glVertex2f(px + pw - 0.5f, py + ph - 0.5f);
+        glVertex2f(px + 0.5f,      py + ph - 0.5f);
+        glEnd();
+
+        // Divider below header
+        glColor4f(0.45f, 0.54f, 0.70f, 0.30f);
+        glBegin(GL_LINES);
+        glVertex2f(px + 12.0f,      py + 36.0f);
+        glVertex2f(px + pw - 12.0f, py + 36.0f);
+        glEnd();
+
+        // Header + live status
+        const char* floor_str = "All";
+        if (floor_filter == 1) floor_str = "1";
+        else if (floor_filter == 2) floor_str = "2";
+        const char* marker_str = markers_on ? "ON" : "OFF";
+
+        char header_buf[128];
+        snprintf(
+            header_buf,
+            sizeof(header_buf),
+            "BLOOD 3D ATLAS  |  Floor: %s  |  Markers: %s",
+            floor_str,
+            marker_str
+        );
+
+        GLuint title_font = g_font_title_base ? g_font_title_base : g_font_body_base;
+        GLuint body_font = g_font_body_base ? g_font_body_base : g_font_title_base;
+
+        glColor4f(0.98f, 0.86f, 0.58f, 1.0f);
+        win_gl_draw_text(title_font, px + 14.0f, py + 25.0f, header_buf);
+
+        glColor4f(0.86f, 0.90f, 0.96f, 0.96f);
+        win_gl_draw_text(body_font, px + 14.0f, py + 56.0f, "L-Drag: Orbit   R-Drag: Pan   Scroll: Zoom");
+        win_gl_draw_text(body_font, px + 14.0f, py + 76.0f, "WASD / QE: Fly   Shift: Fast");
+        glColor4f(0.72f, 0.80f, 0.92f, 0.95f);
+        win_gl_draw_text(body_font, px + 14.0f, py + 96.0f, "1/2/0: Floor   M: Markers   H: Toggle HUD   R: Reset   Esc: Quit");
+    } else {
+        const float px = 14.0f;
+        const float py = 14.0f;
+        const float pw = 112.0f;
+        const float ph = 26.0f;
+
+        glColor4f(0.05f, 0.06f, 0.10f, 0.65f);
+        glBegin(GL_QUADS);
+        glVertex2f(px,      py);
+        glVertex2f(px + pw, py);
+        glVertex2f(px + pw, py + ph);
+        glVertex2f(px,      py + ph);
+        glEnd();
+
+        glLineWidth(1.0f);
+        glColor4f(0.45f, 0.54f, 0.70f, 0.40f);
+        glBegin(GL_LINE_LOOP);
+        glVertex2f(px + 0.5f,      py + 0.5f);
+        glVertex2f(px + pw - 0.5f, py + 0.5f);
+        glVertex2f(px + pw - 0.5f, py + ph - 0.5f);
+        glVertex2f(px + 0.5f,      py + ph - 0.5f);
+        glEnd();
+
+        GLuint body_font = g_font_body_base ? g_font_body_base : g_font_title_base;
+        glColor4f(0.80f, 0.86f, 0.94f, 0.90f);
+        win_gl_draw_text(body_font, px + 12.0f, py + 17.0f, "H: Show HUD");
+    }
+
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+
+    glPopAttrib();
 }
 
 void win_gl_end_frame(void) {

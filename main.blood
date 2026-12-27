@@ -47,6 +47,7 @@ Controls:
   W/A/S/D + Q/E        Fly forward/left/back/right + down/up (Shift = fast)
   0 / 1 / 2            Show all floors / Floor 1 / Floor 2
   M                    Toggle 3D beacon markers
+  H                    Toggle on-screen HUD
   R                    Reset camera
   Esc                  Quit
 """
@@ -138,6 +139,7 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
     let cam = Camera.default_dungeon()
     let floor: i32 = cfg.floor
     let show_markers: bool = true
+    let show_hud: bool = true
     let elapsed: f32 = 0.0
     let frame_count: u64 = 0
     let input = WinGlInput.zero()
@@ -148,6 +150,9 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
         }
         if input.toggle_markers != 0 {
             show_markers = !show_markers
+        }
+        if input.toggle_hud != 0 {
+            show_hud = !show_hud
         }
         if input.reset_cam != 0 {
             Camera.reset(mut cam)
@@ -197,6 +202,10 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
                 }
             }
         }
+
+        let markers_flag: i32 = if show_markers { 1 } else { 0 }
+        let hud_flag: i32 = if show_hud { 1 } else { 0 }
+        WinGl.draw_hud(input.width, input.height, floor, markers_flag, hud_flag)
 
         let is_final = cfg.frames > 0 && frame_count >= cfg.frames
         if is_final {
