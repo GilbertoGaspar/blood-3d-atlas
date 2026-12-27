@@ -165,3 +165,37 @@ test "scene load_path loads temp folder of objs and atlas.json" {
         assert(Scene.markers(json_scene).len() == 1)
     }
 }
+
+test "path_parent handles windows backslashes and tab-delimited obj/mtl" {
+    assert(path_parent("C:\\dir\\sub\\atlas.json") == "C:\\dir\\sub")
+    assert(path_parent("C:\\model.obj") == "C:\\")
+    assert(path_parent("a/b/c.obj") == "a/b")
+    assert(path_parent("plain.obj") == ".")
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blood_atlas_win_test_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        let mtl = "newmtl\tred\r\nKd\t1.0\t0.1\t0.05\r\n"
+        let obj = "mtllib\tmat.mtl\r\nusemtl\tred\r\nv\t0\t0\t0\r\nv\t2\t0\t0\r\nv\t0\t2\t0\r\nf\t1\t2\t3\r\n"
+        std.sys.write_text(tmp.join("mat.mtl")?, mtl)?
+        std.sys.write_text(tmp.join("tab.obj")?, obj)?
+
+        // Force Windows backslash path to verify .mtl and atlas.json parent resolution
+        let win_obj = dir.replace("/", "\\")
+        win_obj.push("\\tab.obj")
+        let mesh = load_obj_file(win_obj)?
+        assert(Mesh.vertex_count(mesh) == 3)
+        // Red diffuse color from tab-delimited mat.mtl
+        assert(mesh.verts[6] > 0.95 && mesh.verts[7] < 0.15 && mesh.verts[8] < 0.1)
+
+        let atlas = "{\"name\":\"Win Atlas\",\"pieces\":[{\"file\":\"tab.obj\",\"floor\":1}]}"
+        std.sys.write_text(tmp.join("atlas.json")?, atlas)?
+        let win_atlas = dir.replace("/", "\\")
+        win_atlas.push("\\atlas.json")
+        let scene = Scene.load_path(win_atlas)?
+        assert(scene.name == "Win Atlas")
+        assert(Scene.triangle_count(scene, 1) == 1)
+    }
+}

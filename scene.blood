@@ -173,7 +173,7 @@ priv fn load_atlas_json(path: str) -> Scene needs { std.sys.Fs } fails { std.sys
     let doc = std.json.decode<AtlasDocJson>(text) catch {
         std.json.Bad { .. } => fail std.Malformed { at: 0 }
     }
-    let base_dir = std.path.parent(path) catch { NotFound { .. } => "." }
+    let base_dir = path_parent(path)
     let cache: Map<str, Mesh> = Map.new()
     let f1: Vec<f32> = []
     let f2: Vec<f32> = []
