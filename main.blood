@@ -6,38 +6,47 @@ priv struct CliError {
 }
 
 priv struct CliConfig {
+    open_path: Option<str>
     frames: u64
     screenshot: Option<str>
     floor: i32
     width: i32
     height: i32
+    wireframe: bool
+    top_down: bool
     show_help: bool
 }
 
 priv fn default_config() -> CliConfig {
     CliConfig {
+        open_path: .None,
         frames: 0,
         screenshot: .None,
         floor: 0,
         width: 1280,
         height: 720,
+        wireframe: false,
+        top_down: false,
         show_help: false,
     }
 }
 
 priv fn usage_text() -> str {
     """
-Blood 3D Atlas - KayKit Dungeon
+Blood 3D Atlas - Interactive 3D Map & Model Viewer
 
 Usage:
-  blood-3d-atlas [OPTIONS]
+  blood-3d-atlas [PATH] [OPTIONS]
 
 Options:
+  --open PATH          Open a .obj file, atlas.json, or folder of .obj files
   --frames N           Render N frames then exit (0 = interactive until closed/Esc)
   --screenshot PATH    Save a 24-bit BMP screenshot on the final frame before closing
   --floor 0|1|2        Initial floor filter (0 = all, 1 = floor 1, 2 = floor 2)
   --width N            Window width in pixels (default: 1280)
   --height N           Window height in pixels (default: 720)
+  --wireframe          Start in wireframe display mode
+  --top-down           Start with Top-Down camera preset
   --help               Show this help message
 
 Controls:
@@ -46,9 +55,10 @@ Controls:
   Mouse wheel          Zoom in / out
   W/A/S/D + Q/E        Fly forward/left/back/right + down/up (Shift = fast)
   0 / 1 / 2            Show all floors / Floor 1 / Floor 2
-  M                    Toggle 3D beacon markers
-  H                    Toggle on-screen HUD
+  M / G / F            Toggle Markers / Floor Grid / Wireframe
+  O / H                Toggle Options Panel / All UI
   R                    Reset camera
+  Drag & Drop          Drop any .obj, atlas.json, or folder onto the window
   Esc                  Quit
 """
 }
@@ -61,6 +71,12 @@ priv fn parse_args(args: [str]) -> CliConfig fails { CliError } {
         if arg == "--help" || arg == "-h" {
             cfg.show_help = true
             i += 1
+        } else if arg == "--open" {
+            if i + 1 >= args.len() {
+                fail CliError { message: "missing value for --open" }
+            }
+            cfg.open_path = .Some(args[i + 1].clone())
+            i += 2
         } else if arg == "--frames" {
             if i + 1 >= args.len() {
                 fail CliError { message: "missing value for --frames" }
@@ -112,11 +128,65 @@ priv fn parse_args(args: [str]) -> CliConfig fails { CliError } {
             }
             cfg.height = h.to_i32()
             i += 2
+        } else if arg == "--wireframe" {
+            cfg.wireframe = true
+            i += 1
+        } else if arg == "--top-down" {
+            cfg.top_down = true
+            i += 1
+        } else if !arg.starts_with("-") && cfg.open_path.is_none() {
+            cfg.open_path = .Some(arg.clone())
+            i += 1
         } else {
             fail CliError { message: "unknown argument: $arg" }
         }
     }
     cfg
+}
+
+priv fn bytes_to_path_str(buf: [u8], n: i32) -> Option<str> {
+    if n <= 0 {
+        return .None
+    }
+    let len = n.to_u64()
+    if len > buf.len() {
+        return .None
+    }
+    try {
+        .Some(std.text.from_utf8_slice(buf[0..len])?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+priv fn poll_dropped_path() -> Option<str> needs { WinGl } {
+    let buf = Vec.filled<u8>(1024, 0)
+    let n = WinGl.take_dropped_path(mut buf.items.slice_mut(0, 1024), 1024)
+    bytes_to_path_str(buf.view_of(), n)
+}
+
+priv fn pick_file_dialog() -> Option<str> needs { WinGl } {
+    let buf = Vec.filled<u8>(1024, 0)
+    let n = WinGl.open_file_dialog(mut buf.items.slice_mut(0, 1024), 1024)
+    bytes_to_path_str(buf.view_of(), n)
+}
+
+priv fn pick_folder_dialog() -> Option<str> needs { WinGl } {
+    let buf = Vec.filled<u8>(1024, 0)
+    let n = WinGl.open_folder_dialog(mut buf.items.slice_mut(0, 1024), 1024)
+    bytes_to_path_str(buf.view_of(), n)
+}
+
+priv fn draw_ui_overlay(
+    st: WinGlUiState,
+    scene_name: str,
+    toast_text: str,
+) -> () needs { WinGl } {
+    provide { std.mem.Arena } {
+        let c_name = std.ffi.CStr.from_str(scene_name) ?? c"Scene"
+        let c_toast = std.ffi.CStr.from_str(toast_text) ?? c""
+        WinGl.draw_ui(st, c_name, c_toast)
+    }
 }
 
 priv fn save_screenshot(path: str) -> bool needs { WinGl } fails { std.Malformed } {
@@ -127,9 +197,15 @@ priv fn save_screenshot(path: str) -> bool needs { WinGl } fails { std.Malformed
 }
 
 priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl } fails { std.sys.IoError, std.Malformed } {
-    let scene = Scene.load_default()?
+    let is_default_scene: bool = true
+    let scene = if cfg.open_path is .Some(p) {
+        is_default_scene = false
+        Scene.load_path(p)?
+    } else {
+        Scene.load_default()?
+    }
 
-    let opened = WinGl.open(cfg.width, cfg.height, c"Blood 3D Atlas - KayKit Dungeon")
+    let opened = WinGl.open(cfg.width, cfg.height, c"Blood 3D Atlas")
     if opened == 0 {
         std.sys.Stdio.eprintln("blood-3d-atlas: failed to open Win32 OpenGL window")
         return 1
@@ -137,14 +213,41 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
     defer WinGl.close()
 
     let cam = Camera.default_dungeon()
+    if !is_default_scene {
+        Camera.fit_bounds(mut cam, scene.bounds)
+    }
+    if cfg.top_down {
+        Camera.set_top_down(mut cam, scene.bounds)
+    }
+
     let floor: i32 = cfg.floor
+    let show_ui: bool = true
+    let show_options: bool = true
     let show_markers: bool = true
-    let show_hud: bool = true
+    let show_grid: bool = true
+    let wireframe: bool = cfg.wireframe
+    let auto_rotate: bool = false
+    let show_controls: bool = true
+
+    let toast_text: str = if !is_default_scene {
+        "Loaded: ${scene.name}"
+    } else {
+        ""
+    }
+    let toast_timer: f32 = if !is_default_scene { 3.2 } else { 0.0 }
+
     let elapsed: f32 = 0.0
     let frame_count: u64 = 0
+    let fps_accum_time: f32 = 0.0
+    let fps_accum_frames: i32 = 0
+    let current_fps: i32 = 60
     let input = WinGlInput.zero()
 
     while WinGl.poll(mut input) != 0 {
+        // Check drag-and-drop path first
+        let pending_load: Option<str> = poll_dropped_path()
+
+        // Keyboard shortcuts
         if input.floor_cmd >= 0 && input.floor_cmd <= 2 {
             floor = input.floor_cmd
         }
@@ -152,12 +255,97 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
             show_markers = !show_markers
         }
         if input.toggle_hud != 0 {
-            show_hud = !show_hud
+            show_ui = !show_ui
         }
         if input.reset_cam != 0 {
-            Camera.reset(mut cam)
+            if is_default_scene {
+                Camera.reset(mut cam)
+            } else {
+                Camera.fit_bounds(mut cam, scene.bounds)
+            }
         }
 
+        // Clickable UI actions
+        let act = input.ui_action
+        if act == UI_ACTION_OPEN_FILE {
+            pending_load = pick_file_dialog()
+        } else if act == UI_ACTION_OPEN_FOLDER {
+            pending_load = pick_folder_dialog()
+        } else if act == UI_ACTION_LOAD_DEFAULT {
+            try {
+                scene = Scene.load_default()?
+                is_default_scene = true
+                floor = 0
+                Camera.reset(mut cam)
+                toast_text = "Loaded: ${scene.name}"
+                toast_timer = 3.0
+            } catch {
+                std.sys.IoError { .. } => {
+                    toast_text = "Error: Failed to read built-in dungeon"
+                    toast_timer = 3.5
+                }
+                std.Malformed { .. } => {
+                    toast_text = "Error: Invalid built-in dungeon data"
+                    toast_timer = 3.5
+                }
+            }
+        } else if act == UI_ACTION_RESET_CAM {
+            if is_default_scene {
+                Camera.reset(mut cam)
+            } else {
+                Camera.fit_bounds(mut cam, scene.bounds)
+            }
+        } else if act == UI_ACTION_TOGGLE_OPTIONS {
+            show_options = !show_options
+        } else if act == UI_ACTION_FLOOR_ALL {
+            floor = 0
+        } else if act == UI_ACTION_FLOOR_1 {
+            floor = 1
+        } else if act == UI_ACTION_FLOOR_2 {
+            floor = 2
+        } else if act == UI_ACTION_TOGGLE_MARKERS {
+            show_markers = !show_markers
+        } else if act == UI_ACTION_TOGGLE_GRID {
+            show_grid = !show_grid
+        } else if act == UI_ACTION_TOGGLE_WIREFRAME {
+            wireframe = !wireframe
+        } else if act == UI_ACTION_TOGGLE_AUTOROT {
+            auto_rotate = !auto_rotate
+        } else if act == UI_ACTION_TOGGLE_CONTROLS {
+            show_controls = !show_controls
+        } else if act == UI_ACTION_CAM_ISO {
+            Camera.set_isometric(mut cam, scene.bounds)
+        } else if act == UI_ACTION_CAM_TOP {
+            Camera.set_top_down(mut cam, scene.bounds)
+        } else if act == UI_ACTION_CAM_FRONT {
+            Camera.set_front(mut cam, scene.bounds)
+        } else if act == UI_ACTION_SHOW_UI {
+            show_ui = true
+        }
+
+        // Handle deferred scene load from file/folder dialog or drag & drop
+        if pending_load is .Some(load_path) {
+            try {
+                let loaded = Scene.load_path(load_path)?
+                scene = move loaded
+                is_default_scene = false
+                floor = 0
+                Camera.fit_bounds(mut cam, scene.bounds)
+                toast_text = "Loaded: ${scene.name}"
+                toast_timer = 3.2
+            } catch {
+                std.sys.IoError { .. } => {
+                    toast_text = "Error: Could not read $load_path"
+                    toast_timer = 3.5
+                }
+                std.Malformed { .. } => {
+                    toast_text = "Error: Invalid .obj or atlas.json"
+                    toast_timer = 3.5
+                }
+            }
+        }
+
+        // Camera update
         Camera.apply_input(
             mut cam,
             input.dt_sec,
@@ -168,9 +356,31 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
             input.wheel,
             input.key_mask,
         )
+        if auto_rotate {
+            Camera.step_autorotate(mut cam, input.dt_sec)
+        }
 
         elapsed += input.dt_sec
         frame_count += 1
+        if toast_timer > 0.0 {
+            toast_timer -= input.dt_sec
+            if toast_timer < 0.0 {
+                toast_timer = 0.0
+            }
+        }
+
+        fps_accum_time += input.dt_sec
+        fps_accum_frames += 1
+        if fps_accum_time >= 0.25 {
+            current_fps = (fps_accum_frames.to_f32() / fps_accum_time + 0.5).to_i32()
+            fps_accum_time = 0.0
+            fps_accum_frames = 0
+        }
+
+        WinGl.set_render_opts(
+            if show_grid { 1 } else { 0 },
+            if wireframe { 1 } else { 0 },
+        )
 
         let eye = Camera.eye(cam)
         let target = Camera.target(cam)
@@ -194,18 +404,42 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
             WinGl.draw_triangles(verts, vert_count)
         }
 
-        if show_markers {
-            let markers = Scene.markers(scene)
-            for m in markers {
-                if floor == 0 || m.floor == floor {
+        let visible_markers: i32 = 0
+        let markers = Scene.markers(scene)
+        for m in markers {
+            if floor == 0 || m.floor == floor {
+                visible_markers += 1
+                if show_markers {
                     WinGl.draw_marker(m.x, m.y, m.z, m.size, m.r, m.g, m.b, elapsed)
                 }
             }
         }
 
-        let markers_flag: i32 = if show_markers { 1 } else { 0 }
-        let hud_flag: i32 = if show_hud { 1 } else { 0 }
-        WinGl.draw_hud(input.width, input.height, floor, markers_flag, hud_flag)
+        let toast_alpha: f32 = if toast_timer <= 0.0 {
+            0.0
+        } else if toast_timer < 0.6 {
+            toast_timer / 0.6
+        } else {
+            1.0
+        }
+
+        let ui_state = WinGlUiState {
+            width: input.width,
+            height: input.height,
+            floor_filter: floor,
+            markers_on: if show_markers { 1 } else { 0 },
+            show_ui: if show_ui { 1 } else { 0 },
+            show_options: if show_options { 1 } else { 0 },
+            show_grid: if show_grid { 1 } else { 0 },
+            wireframe: if wireframe { 1 } else { 0 },
+            auto_rotate: if auto_rotate { 1 } else { 0 },
+            show_controls: if show_controls { 1 } else { 0 },
+            triangle_count: Scene.triangle_count(scene, floor).to_i32(),
+            marker_count: visible_markers,
+            fps: current_fps,
+            toast_alpha: toast_alpha,
+        }
+        draw_ui_overlay(ui_state, scene.name, toast_text)
 
         let is_final = cfg.frames > 0 && frame_count >= cfg.frames
         if is_final {
@@ -245,7 +479,7 @@ pub fn main() -> u8 {
                 1
             }
             std.sys.IoError { .. } => {
-                std.sys.Stdio.eprintln("blood-3d-atlas: I/O error loading dungeon assets")
+                std.sys.Stdio.eprintln("blood-3d-atlas: I/O error loading scene")
                 1
             }
             std.Malformed { at } => {

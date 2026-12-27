@@ -1,6 +1,10 @@
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <objbase.h>
 #include <GL/gl.h>
 #include <math.h>
 #include <stdint.h>
@@ -20,9 +24,58 @@ typedef struct WinGlInput {
     int32_t toggle_markers;
     int32_t toggle_hud;
     int32_t reset_cam;
+    int32_t ui_action;
     int32_t width;
     int32_t height;
 } WinGlInput;
+
+typedef struct WinGlUiState {
+    int32_t width;
+    int32_t height;
+    int32_t floor_filter;
+    int32_t markers_on;
+    int32_t show_ui;
+    int32_t show_options;
+    int32_t show_grid;
+    int32_t wireframe;
+    int32_t auto_rotate;
+    int32_t show_controls;
+    int32_t triangle_count;
+    int32_t marker_count;
+    int32_t fps;
+    float toast_alpha;
+} WinGlUiState;
+
+enum {
+    UI_ACTION_NONE            = 0,
+    UI_ACTION_OPEN_FILE       = 1,
+    UI_ACTION_OPEN_FOLDER     = 2,
+    UI_ACTION_LOAD_DEFAULT    = 3,
+    UI_ACTION_RESET_CAM       = 4,
+    UI_ACTION_TOGGLE_OPTIONS  = 5,
+    UI_ACTION_FLOOR_ALL       = 6,
+    UI_ACTION_FLOOR_1         = 7,
+    UI_ACTION_FLOOR_2         = 8,
+    UI_ACTION_TOGGLE_MARKERS  = 9,
+    UI_ACTION_TOGGLE_GRID     = 10,
+    UI_ACTION_TOGGLE_WIREFRAME= 11,
+    UI_ACTION_TOGGLE_AUTOROT  = 12,
+    UI_ACTION_TOGGLE_CONTROLS = 13,
+    UI_ACTION_CAM_ISO         = 14,
+    UI_ACTION_CAM_TOP         = 15,
+    UI_ACTION_CAM_FRONT       = 16,
+    UI_ACTION_SHOW_UI         = 17
+};
+
+typedef struct UiRect {
+    float x;
+    float y;
+    float w;
+    float h;
+    int32_t action;
+} UiRect;
+
+#define MAX_UI_RECTS 32
 
 static HWND g_hwnd = NULL;
 static HDC g_hdc = NULL;
@@ -30,11 +83,14 @@ static HGLRC g_hglrc = NULL;
 static int32_t g_running = 0;
 static int32_t g_width = 1280;
 static int32_t g_height = 720;
+static int g_com_init = 0;
 
 static int g_left_down = 0;
 static int g_right_down = 0;
 static int g_last_mx = 0;
 static int g_last_my = 0;
+static int g_mouse_x = -1000;
+static int g_mouse_y = -1000;
 
 static float g_drag_dx = 0.0f;
 static float g_drag_dy = 0.0f;
@@ -45,9 +101,28 @@ static int32_t g_floor_cmd = -1;
 static int32_t g_toggle_markers = 0;
 static int32_t g_toggle_hud = 0;
 static int32_t g_reset_cam = 0;
+static int32_t g_ui_action = UI_ACTION_NONE;
+
+static int32_t g_show_grid = 1;
+static int32_t g_wireframe = 0;
+
+// Cached UI state for hit-testing in WndProc
+static int32_t g_ui_visible = 1;
+static int32_t g_options_visible = 1;
+static UiRect g_ui_rects[MAX_UI_RECTS];
+static int32_t g_ui_rect_count = 0;
+static float g_panel_x = 0.0f;
+static float g_panel_y = 38.0f;
+static float g_panel_w = 260.0f;
+static float g_panel_h = 524.0f;
+
+// Drag-and-drop path buffer
+static char g_dropped_path[1024];
+static int32_t g_has_dropped_path = 0;
 
 static GLuint g_font_title_base = 0;
 static GLuint g_font_body_base = 0;
+static GLuint g_font_small_base = 0;
 
 static LARGE_INTEGER g_qpc_freq;
 static LARGE_INTEGER g_qpc_prev;
@@ -55,6 +130,35 @@ static int g_qpc_ready = 0;
 
 static int g_class_registered = 0;
 static const char* const kWindowClassName = "Blood3DAtlasWinGL";
+
+static int win_gl_pt_in_rect(float mx, float my, float x, float y, float w, float h) {
+    return (mx >= x && mx <= x + w && my >= y && my <= y + h) ? 1 : 0;
+}
+
+static int win_gl_point_in_ui(float mx, float my) {
+    if (!g_ui_visible) {
+        return win_gl_pt_in_rect(mx, my, 12.0f, 10.0f, 118.0f, 26.0f);
+    }
+    if (my <= 38.0f) {
+        return 1;
+    }
+    if (g_options_visible) {
+        if (win_gl_pt_in_rect(mx, my, g_panel_x, g_panel_y, g_panel_w, g_panel_h)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int32_t win_gl_hit_test_ui(float mx, float my) {
+    for (int32_t i = 0; i < g_ui_rect_count; ++i) {
+        const UiRect* r = &g_ui_rects[i];
+        if (win_gl_pt_in_rect(mx, my, r->x, r->y, r->w, r->h)) {
+            return r->action;
+        }
+    }
+    return UI_ACTION_NONE;
+}
 
 static LRESULT CALLBACK win_gl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -69,6 +173,16 @@ static LRESULT CALLBACK win_gl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             int32_t nh = (int32_t)HIWORD(lp);
             if (nw > 0) g_width = nw;
             if (nh > 0) g_height = nh;
+            return 0;
+        }
+        case WM_DROPFILES: {
+            HDROP hdrop = (HDROP)wp;
+            UINT copied = DragQueryFileA(hdrop, 0, g_dropped_path, (UINT)sizeof(g_dropped_path));
+            if (copied > 0) {
+                g_dropped_path[sizeof(g_dropped_path) - 1] = '\0';
+                g_has_dropped_path = 1;
+            }
+            DragFinish(hdrop);
             return 0;
         }
         case WM_KEYDOWN: {
@@ -88,26 +202,52 @@ static LRESULT CALLBACK win_gl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     g_toggle_hud = 1;
                 } else if (wp == 'R') {
                     g_reset_cam = 1;
+                } else if (wp == 'O') {
+                    g_ui_action = UI_ACTION_TOGGLE_OPTIONS;
+                } else if (wp == 'G') {
+                    g_ui_action = UI_ACTION_TOGGLE_GRID;
+                } else if (wp == 'F') {
+                    g_ui_action = UI_ACTION_TOGGLE_WIREFRAME;
                 }
             }
             return 0;
         }
-        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDOWN: {
+            int mx = (int)(int16_t)LOWORD(lp);
+            int my = (int)(int16_t)HIWORD(lp);
+            g_mouse_x = mx;
+            g_mouse_y = my;
+            if (win_gl_point_in_ui((float)mx, (float)my)) {
+                int32_t act = win_gl_hit_test_ui((float)mx, (float)my);
+                if (act != UI_ACTION_NONE) {
+                    g_ui_action = act;
+                }
+                return 0;
+            }
             g_left_down = 1;
-            g_last_mx = (int)(int16_t)LOWORD(lp);
-            g_last_my = (int)(int16_t)HIWORD(lp);
+            g_last_mx = mx;
+            g_last_my = my;
             SetCapture(hwnd);
             return 0;
+        }
         case WM_LBUTTONUP:
             g_left_down = 0;
             if (!g_right_down) ReleaseCapture();
             return 0;
-        case WM_RBUTTONDOWN:
+        case WM_RBUTTONDOWN: {
+            int mx = (int)(int16_t)LOWORD(lp);
+            int my = (int)(int16_t)HIWORD(lp);
+            g_mouse_x = mx;
+            g_mouse_y = my;
+            if (win_gl_point_in_ui((float)mx, (float)my)) {
+                return 0;
+            }
             g_right_down = 1;
-            g_last_mx = (int)(int16_t)LOWORD(lp);
-            g_last_my = (int)(int16_t)HIWORD(lp);
+            g_last_mx = mx;
+            g_last_my = my;
             SetCapture(hwnd);
             return 0;
+        }
         case WM_RBUTTONUP:
             g_right_down = 0;
             if (!g_left_down) ReleaseCapture();
@@ -115,6 +255,8 @@ static LRESULT CALLBACK win_gl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case WM_MOUSEMOVE: {
             int mx = (int)(int16_t)LOWORD(lp);
             int my = (int)(int16_t)HIWORD(lp);
+            g_mouse_x = mx;
+            g_mouse_y = my;
             int dx = mx - g_last_mx;
             int dy = my - g_last_my;
             g_last_mx = mx;
@@ -130,6 +272,13 @@ static LRESULT CALLBACK win_gl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         }
         case WM_MOUSEWHEEL: {
+            POINT pt;
+            pt.x = (int)(int16_t)LOWORD(lp);
+            pt.y = (int)(int16_t)HIWORD(lp);
+            ScreenToClient(hwnd, &pt);
+            if (win_gl_point_in_ui((float)pt.x, (float)pt.y)) {
+                return 0;
+            }
             short delta = (short)HIWORD(wp);
             g_wheel += (float)delta / 120.0f;
             return 0;
@@ -177,44 +326,36 @@ static void win_gl_setup_gl_state(void) {
     glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 24.0f);
 }
 
+static GLuint win_gl_create_font_list(int height, int weight, const char* face) {
+    if (!g_hdc) return 0;
+    HFONT font = CreateFontA(
+        height, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+        ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face
+    );
+    if (!font) return 0;
+    HFONT old_font = (HFONT)SelectObject(g_hdc, font);
+    GLuint base = glGenLists(96);
+    if (base != 0) {
+        if (!wglUseFontBitmapsA(g_hdc, 32, 96, base)) {
+            glDeleteLists(base, 96);
+            base = 0;
+        }
+    }
+    SelectObject(g_hdc, old_font);
+    DeleteObject(font);
+    return base;
+}
+
 static void win_gl_init_fonts(void) {
-    if (!g_hdc) return;
+    g_font_title_base = win_gl_create_font_list(-15, FW_BOLD, "Segoe UI");
+    if (!g_font_title_base) g_font_title_base = win_gl_create_font_list(-15, FW_BOLD, "Consolas");
 
-    HFONT title_font = CreateFontA(
-        -15, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-        ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas"
-    );
-    if (title_font) {
-        HFONT old_font = (HFONT)SelectObject(g_hdc, title_font);
-        g_font_title_base = glGenLists(96);
-        if (g_font_title_base != 0) {
-            if (!wglUseFontBitmapsA(g_hdc, 32, 96, g_font_title_base)) {
-                glDeleteLists(g_font_title_base, 96);
-                g_font_title_base = 0;
-            }
-        }
-        SelectObject(g_hdc, old_font);
-        DeleteObject(title_font);
-    }
+    g_font_body_base = win_gl_create_font_list(-13, FW_NORMAL, "Segoe UI");
+    if (!g_font_body_base) g_font_body_base = win_gl_create_font_list(-13, FW_NORMAL, "Consolas");
 
-    HFONT body_font = CreateFontA(
-        -13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas"
-    );
-    if (body_font) {
-        HFONT old_font = (HFONT)SelectObject(g_hdc, body_font);
-        g_font_body_base = glGenLists(96);
-        if (g_font_body_base != 0) {
-            if (!wglUseFontBitmapsA(g_hdc, 32, 96, g_font_body_base)) {
-                glDeleteLists(g_font_body_base, 96);
-                g_font_body_base = 0;
-            }
-        }
-        SelectObject(g_hdc, old_font);
-        DeleteObject(body_font);
-    }
+    g_font_small_base = win_gl_create_font_list(-12, FW_SEMIBOLD, "Consolas");
+    if (!g_font_small_base) g_font_small_base = g_font_body_base;
 }
 
 void win_gl_close(void) {
@@ -227,6 +368,11 @@ void win_gl_close(void) {
             glDeleteLists(g_font_body_base, 96);
             g_font_body_base = 0;
         }
+        if (g_font_small_base != 0 && g_font_small_base != g_font_body_base) {
+            glDeleteLists(g_font_small_base, 96);
+        }
+        g_font_small_base = 0;
+
         wglMakeCurrent(NULL, NULL);
         wglDeleteContext(g_hglrc);
         g_hglrc = NULL;
@@ -239,6 +385,10 @@ void win_gl_close(void) {
         DestroyWindow(g_hwnd);
         g_hwnd = NULL;
     }
+    if (g_com_init) {
+        CoUninitialize();
+        g_com_init = 0;
+    }
     g_running = 0;
     g_left_down = 0;
     g_right_down = 0;
@@ -247,6 +397,11 @@ void win_gl_close(void) {
 int32_t win_gl_open(int32_t width, int32_t height, const char* title) {
     if (g_hwnd) {
         win_gl_close();
+    }
+
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (SUCCEEDED(hr)) {
+        g_com_init = 1;
     }
 
     if (width < 64) width = 64;
@@ -293,6 +448,8 @@ int32_t win_gl_open(int32_t width, int32_t height, const char* title) {
     if (!g_hwnd) {
         return 0;
     }
+
+    DragAcceptFiles(g_hwnd, TRUE);
 
     g_hdc = GetDC(g_hwnd);
     if (!g_hdc) {
@@ -350,6 +507,9 @@ int32_t win_gl_open(int32_t width, int32_t height, const char* title) {
     g_toggle_markers = 0;
     g_toggle_hud = 0;
     g_reset_cam = 0;
+    g_ui_action = UI_ACTION_NONE;
+    g_has_dropped_path = 0;
+    g_dropped_path[0] = '\0';
     g_running = 1;
 
     return 1;
@@ -399,6 +559,7 @@ int32_t win_gl_poll(WinGlInput* out) {
         out->toggle_markers = g_toggle_markers;
         out->toggle_hud = g_toggle_hud;
         out->reset_cam = g_reset_cam;
+        out->ui_action = g_ui_action;
         out->width = g_width;
         out->height = g_height;
     }
@@ -412,8 +573,14 @@ int32_t win_gl_poll(WinGlInput* out) {
     g_toggle_markers = 0;
     g_toggle_hud = 0;
     g_reset_cam = 0;
+    g_ui_action = UI_ACTION_NONE;
 
     return g_running;
+}
+
+void win_gl_set_render_opts(int32_t show_grid, int32_t wireframe) {
+    g_show_grid = show_grid ? 1 : 0;
+    g_wireframe = wireframe ? 1 : 0;
 }
 
 static void win_gl_set_perspective(float fovy_deg, float aspect, float znear, float zfar) {
@@ -441,13 +608,11 @@ static void win_gl_set_lookat(float ex, float ey, float ez, float tx, float ty, 
     }
 
     float ux = 0.0f, uy = 1.0f, uz = 0.0f;
-    // Right = normalize(cross(f, up))
     float rx = fy * uz - fz * uy;
     float ry = fz * ux - fx * uz;
     float rz = fx * uy - fy * ux;
     float rlen = sqrtf(rx * rx + ry * ry + rz * rz);
     if (rlen < 1e-6f) {
-        // Looking straight up or down; pick Z as fallback up
         ux = 0.0f; uy = 0.0f; uz = 1.0f;
         rx = fy * uz - fz * uy;
         ry = fz * ux - fx * uz;
@@ -456,12 +621,10 @@ static void win_gl_set_lookat(float ex, float ey, float ez, float tx, float ty, 
     }
     rx /= rlen; ry /= rlen; rz /= rlen;
 
-    // True up = cross(r, f)
     float tux = ry * fz - rz * fy;
     float tuy = rz * fx - rx * fz;
     float tuz = rx * fy - ry * fx;
 
-    // OpenGL column-major lookAt matrix
     float m[16];
     m[0]  = rx;   m[4]  = ry;   m[8]  = rz;   m[12] = -(rx * ex + ry * ey + rz * ez);
     m[1]  = tux;  m[5]  = tuy;  m[9]  = tuz;  m[13] = -(tux * ex + tuy * ey + tuz * ez);
@@ -508,19 +671,20 @@ void win_gl_begin_frame(
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     float aspect = (float)w / (float)h;
-    win_gl_set_perspective(50.0f, aspect, 0.1f, 300.0f);
+    win_gl_set_perspective(50.0f, aspect, 0.1f, 500.0f);
 
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     win_gl_set_lookat(ex, ey, ez, tx, ty, tz);
 
-    // Directional lights in world space
     GLfloat l0_pos[4] = {0.55f, 0.85f, 0.45f, 0.0f};
     GLfloat l1_pos[4] = {-0.65f, 0.40f, -0.55f, 0.0f};
     glLightfv(GL_LIGHT0, GL_POSITION, l0_pos);
     glLightfv(GL_LIGHT1, GL_POSITION, l1_pos);
 
-    win_gl_draw_grid();
+    if (g_show_grid) {
+        win_gl_draw_grid();
+    }
 }
 
 void win_gl_draw_triangles(const float* verts, int32_t vertex_count) {
@@ -528,6 +692,7 @@ void win_gl_draw_triangles(const float* verts, int32_t vertex_count) {
         return;
     }
     const GLsizei stride = (GLsizei)(9 * sizeof(float));
+    glPolygonMode(GL_FRONT_AND_BACK, g_wireframe ? GL_LINE : GL_FILL);
     glEnable(GL_LIGHTING);
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_NORMAL_ARRAY);
@@ -541,6 +706,7 @@ void win_gl_draw_triangles(const float* verts, int32_t vertex_count) {
     glDisableClientState(GL_COLOR_ARRAY);
     glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 }
 
 void win_gl_draw_marker(
@@ -558,7 +724,6 @@ void win_gl_draw_marker(
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    // Vertical glowing beacon beam
     glDepthMask(GL_FALSE);
     glLineWidth(2.5f);
     glBegin(GL_LINES);
@@ -568,7 +733,6 @@ void win_gl_draw_marker(
     glVertex3f(x, y + size * 4.5f, z);
     glEnd();
 
-    // Base halo ring
     glLineWidth(1.5f);
     glBegin(GL_LINE_LOOP);
     glColor4f(r, g, b, 0.65f);
@@ -582,7 +746,6 @@ void win_gl_draw_marker(
     glEnd();
     glDepthMask(GL_TRUE);
 
-    // Spinning 3D octahedron diamond
     glPushMatrix();
     glTranslatef(x, y + bob, z);
     glRotatef(angle_deg, 0.0f, 1.0f, 0.0f);
@@ -590,8 +753,8 @@ void win_gl_draw_marker(
     float h = scale * 1.15f;
     float w = scale * 0.65f;
 
-    float top[3]   = {0.0f,  h, 0.0f};
-    float bot[3]   = {0.0f, -h, 0.0f};
+    float top[3] = {0.0f, h, 0.0f};
+    float bot[3] = {0.0f, -h, 0.0f};
     float ring[4][3] = {
         { w, 0.0f,  0.0f},
         {0.0f, 0.0f,  w},
@@ -605,13 +768,11 @@ void win_gl_draw_marker(
         float shade_top = (i & 1) ? 1.0f : 0.85f;
         float shade_bot = (i & 1) ? 0.68f : 0.55f;
 
-        // Upper pyramid facet
         glColor4f(r * shade_top, g * shade_top, b * shade_top, 0.96f);
         glVertex3fv(top);
         glVertex3fv(ring[i]);
         glVertex3fv(ring[next]);
 
-        // Lower pyramid facet
         glColor4f(r * shade_bot, g * shade_bot, b * shade_bot, 0.96f);
         glVertex3fv(bot);
         glVertex3fv(ring[next]);
@@ -619,7 +780,6 @@ void win_gl_draw_marker(
     }
     glEnd();
 
-    // Bright wireframe highlight edges on diamond
     glLineWidth(1.5f);
     glColor4f(
         fminf(1.0f, r + 0.35f),
@@ -642,7 +802,39 @@ void win_gl_draw_marker(
     glEnable(GL_LIGHTING);
 }
 
-static void win_gl_draw_text(GLuint font_base, float x, float y, const char* text) {
+// --- 2D UI Helpers ---
+
+static void ui_fill_rect(float x, float y, float w, float h, float r, float g, float b, float a) {
+    glColor4f(r, g, b, a);
+    glBegin(GL_QUADS);
+    glVertex2f(x,     y);
+    glVertex2f(x + w, y);
+    glVertex2f(x + w, y + h);
+    glVertex2f(x,     y + h);
+    glEnd();
+}
+
+static void ui_stroke_rect(float x, float y, float w, float h, float r, float g, float b, float a) {
+    glLineWidth(1.0f);
+    glColor4f(r, g, b, a);
+    glBegin(GL_LINE_LOOP);
+    glVertex2f(x + 0.5f,     y + 0.5f);
+    glVertex2f(x + w - 0.5f, y + 0.5f);
+    glVertex2f(x + w - 0.5f, y + h - 0.5f);
+    glVertex2f(x + 0.5f,     y + h - 0.5f);
+    glEnd();
+}
+
+static void ui_hline(float x1, float x2, float y, float r, float g, float b, float a) {
+    glLineWidth(1.0f);
+    glColor4f(r, g, b, a);
+    glBegin(GL_LINES);
+    glVertex2f(x1, y + 0.5f);
+    glVertex2f(x2, y + 0.5f);
+    glEnd();
+}
+
+static void ui_draw_text(GLuint font_base, float x, float y, const char* text) {
     if (font_base == 0 || !text) return;
     size_t len = strlen(text);
     if (len == 0) return;
@@ -651,15 +843,107 @@ static void win_gl_draw_text(GLuint font_base, float x, float y, const char* tex
     glCallLists((GLsizei)len, GL_UNSIGNED_BYTE, text);
 }
 
-void win_gl_draw_hud(
-    int32_t w,
-    int32_t h,
-    int32_t floor_filter,
-    int32_t markers_on,
-    int32_t show_hud
+static void ui_register_rect(float x, float y, float w, float h, int32_t action) {
+    if (g_ui_rect_count < MAX_UI_RECTS) {
+        UiRect* r = &g_ui_rects[g_ui_rect_count++];
+        r->x = x;
+        r->y = y;
+        r->w = w;
+        r->h = h;
+        r->action = action;
+    }
+}
+
+static void ui_draw_button(
+    float x, float y, float w, float h,
+    const char* label,
+    int32_t action,
+    int active
 ) {
-    if (w <= 0) w = g_width > 0 ? g_width : 1280;
-    if (h <= 0) h = g_height > 0 ? g_height : 720;
+    ui_register_rect(x, y, w, h, action);
+    int hovered = win_gl_pt_in_rect((float)g_mouse_x, (float)g_mouse_y, x, y, w, h);
+
+    if (active) {
+        ui_fill_rect(x, y, w, h, 0.72f, 0.24f, 0.20f, 0.92f);
+        ui_stroke_rect(x, y, w, h, 0.95f, 0.72f, 0.36f, 0.95f);
+    } else if (hovered) {
+        ui_fill_rect(x, y, w, h, 0.20f, 0.24f, 0.34f, 0.92f);
+        ui_stroke_rect(x, y, w, h, 0.65f, 0.74f, 0.90f, 0.75f);
+    } else {
+        ui_fill_rect(x, y, w, h, 0.12f, 0.14f, 0.20f, 0.88f);
+        ui_stroke_rect(x, y, w, h, 0.34f, 0.40f, 0.52f, 0.55f);
+    }
+
+    GLuint font = g_font_body_base ? g_font_body_base : g_font_title_base;
+    if (active) {
+        glColor4f(1.0f, 0.97f, 0.90f, 1.0f);
+    } else if (hovered) {
+        glColor4f(0.98f, 0.99f, 1.0f, 1.0f);
+    } else {
+        glColor4f(0.84f, 0.88f, 0.95f, 0.96f);
+    }
+
+    // Center label roughly inside button
+    size_t len = strlen(label);
+    float approx_w = (float)len * 6.4f;
+    float tx = x + (w - approx_w) * 0.5f;
+    if (tx < x + 6.0f) tx = x + 6.0f;
+    float ty = y + h * 0.5f + 4.5f;
+    ui_draw_text(font, tx, ty, label);
+}
+
+static void ui_draw_toggle_row(
+    float x, float y, float w, float h,
+    const char* label,
+    int32_t action,
+    int on
+) {
+    ui_register_rect(x, y, w, h, action);
+    int hovered = win_gl_pt_in_rect((float)g_mouse_x, (float)g_mouse_y, x, y, w, h);
+
+    if (hovered) {
+        ui_fill_rect(x, y, w, h, 0.18f, 0.21f, 0.30f, 0.80f);
+    } else {
+        ui_fill_rect(x, y, w, h, 0.09f, 0.11f, 0.16f, 0.55f);
+    }
+
+    GLuint body_f = g_font_body_base ? g_font_body_base : g_font_title_base;
+    GLuint badge_f = g_font_small_base ? g_font_small_base : body_f;
+
+    glColor4f(0.86f, 0.90f, 0.96f, 0.96f);
+    ui_draw_text(body_f, x + 8.0f, y + h * 0.5f + 4.5f, label);
+
+    // Pill badge on right
+    float pill_w = 38.0f;
+    float pill_h = 18.0f;
+    float pill_x = x + w - pill_w - 6.0f;
+    float pill_y = y + (h - pill_h) * 0.5f;
+    if (on) {
+        ui_fill_rect(pill_x, pill_y, pill_w, pill_h, 0.18f, 0.56f, 0.36f, 0.92f);
+        ui_stroke_rect(pill_x, pill_y, pill_w, pill_h, 0.36f, 0.85f, 0.56f, 0.85f);
+        glColor4f(0.95f, 1.0f, 0.97f, 1.0f);
+        ui_draw_text(badge_f, pill_x + 11.0f, pill_y + 13.0f, "ON");
+    } else {
+        ui_fill_rect(pill_x, pill_y, pill_w, pill_h, 0.18f, 0.20f, 0.26f, 0.85f);
+        ui_stroke_rect(pill_x, pill_y, pill_w, pill_h, 0.36f, 0.40f, 0.50f, 0.60f);
+        glColor4f(0.64f, 0.68f, 0.78f, 0.90f);
+        ui_draw_text(badge_f, pill_x + 8.0f, pill_y + 13.0f, "OFF");
+    }
+}
+
+void win_gl_draw_ui(
+    const WinGlUiState* st,
+    const char* scene_name,
+    const char* toast_text
+) {
+    if (!st) return;
+
+    int32_t w = st->width > 0 ? st->width : (g_width > 0 ? g_width : 1280);
+    int32_t h = st->height > 0 ? st->height : (g_height > 0 ? g_height : 720);
+
+    g_ui_visible = st->show_ui ? 1 : 0;
+    g_options_visible = st->show_options ? 1 : 0;
+    g_ui_rect_count = 0;
 
     glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_LINE_BIT | GL_LIST_BIT);
 
@@ -677,99 +961,197 @@ void win_gl_draw_hud(
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    if (show_hud != 0) {
-        const float px = 14.0f;
-        const float py = 14.0f;
-        const float pw = 510.0f;
-        const float ph = 112.0f;
+    GLuint title_font = g_font_title_base ? g_font_title_base : g_font_body_base;
+    GLuint body_font  = g_font_body_base ? g_font_body_base : title_font;
+    GLuint small_font = g_font_small_base ? g_font_small_base : body_font;
 
-        // Translucent dark slate panel
-        glColor4f(0.05f, 0.06f, 0.10f, 0.78f);
-        glBegin(GL_QUADS);
-        glVertex2f(px,      py);
-        glVertex2f(px + pw, py);
-        glVertex2f(px + pw, py + ph);
-        glVertex2f(px,      py + ph);
-        glEnd();
-
-        // Warm gold top accent bar
-        glColor4f(0.92f, 0.72f, 0.34f, 0.92f);
-        glBegin(GL_QUADS);
-        glVertex2f(px,      py);
-        glVertex2f(px + pw, py);
-        glVertex2f(px + pw, py + 2.5f);
-        glVertex2f(px,      py + 2.5f);
-        glEnd();
-
-        // Subtle outer border
-        glLineWidth(1.0f);
-        glColor4f(0.45f, 0.54f, 0.70f, 0.45f);
-        glBegin(GL_LINE_LOOP);
-        glVertex2f(px + 0.5f,      py + 0.5f);
-        glVertex2f(px + pw - 0.5f, py + 0.5f);
-        glVertex2f(px + pw - 0.5f, py + ph - 0.5f);
-        glVertex2f(px + 0.5f,      py + ph - 0.5f);
-        glEnd();
-
-        // Divider below header
-        glColor4f(0.45f, 0.54f, 0.70f, 0.30f);
-        glBegin(GL_LINES);
-        glVertex2f(px + 12.0f,      py + 36.0f);
-        glVertex2f(px + pw - 12.0f, py + 36.0f);
-        glEnd();
-
-        // Header + live status
-        const char* floor_str = "All";
-        if (floor_filter == 1) floor_str = "1";
-        else if (floor_filter == 2) floor_str = "2";
-        const char* marker_str = markers_on ? "ON" : "OFF";
-
-        char header_buf[128];
-        snprintf(
-            header_buf,
-            sizeof(header_buf),
-            "BLOOD 3D ATLAS  |  Floor: %s  |  Markers: %s",
-            floor_str,
-            marker_str
-        );
-
-        GLuint title_font = g_font_title_base ? g_font_title_base : g_font_body_base;
-        GLuint body_font = g_font_body_base ? g_font_body_base : g_font_title_base;
-
-        glColor4f(0.98f, 0.86f, 0.58f, 1.0f);
-        win_gl_draw_text(title_font, px + 14.0f, py + 25.0f, header_buf);
-
-        glColor4f(0.86f, 0.90f, 0.96f, 0.96f);
-        win_gl_draw_text(body_font, px + 14.0f, py + 56.0f, "L-Drag: Orbit   R-Drag: Pan   Scroll: Zoom");
-        win_gl_draw_text(body_font, px + 14.0f, py + 76.0f, "WASD / QE: Fly   Shift: Fast");
-        glColor4f(0.72f, 0.80f, 0.92f, 0.95f);
-        win_gl_draw_text(body_font, px + 14.0f, py + 96.0f, "1/2/0: Floor   M: Markers   H: Toggle HUD   R: Reset   Esc: Quit");
+    if (!st->show_ui) {
+        ui_draw_button(12.0f, 10.0f, 118.0f, 26.0f, "H: Show UI", UI_ACTION_SHOW_UI, 0);
     } else {
-        const float px = 14.0f;
-        const float py = 14.0f;
-        const float pw = 112.0f;
-        const float ph = 26.0f;
+        // === 1. TOP TOOLBAR (full width, 38px tall) ===
+        const float tb_h = 38.0f;
+        ui_fill_rect(0.0f, 0.0f, (float)w, tb_h, 0.063f, 0.071f, 0.102f, 0.90f);
+        ui_fill_rect(0.0f, 0.0f, (float)w, 2.0f, 0.90f, 0.68f, 0.30f, 0.85f);
+        ui_hline(0.0f, (float)w, tb_h - 1.0f, 0.32f, 0.38f, 0.50f, 0.55f);
 
-        glColor4f(0.05f, 0.06f, 0.10f, 0.65f);
-        glBegin(GL_QUADS);
-        glVertex2f(px,      py);
-        glVertex2f(px + pw, py);
-        glVertex2f(px + pw, py + ph);
-        glVertex2f(px,      py + ph);
-        glEnd();
+        // Left: Title + Scene name badge
+        glColor4f(0.98f, 0.84f, 0.52f, 1.0f);
+        ui_draw_text(title_font, 14.0f, 24.5f, "BLOOD 3D ATLAS");
 
-        glLineWidth(1.0f);
-        glColor4f(0.45f, 0.54f, 0.70f, 0.40f);
-        glBegin(GL_LINE_LOOP);
-        glVertex2f(px + 0.5f,      py + 0.5f);
-        glVertex2f(px + pw - 0.5f, py + 0.5f);
-        glVertex2f(px + pw - 0.5f, py + ph - 0.5f);
-        glVertex2f(px + 0.5f,      py + ph - 0.5f);
-        glEnd();
+        const char* sname = (scene_name && scene_name[0] != '\0') ? scene_name : "KayKit Dungeon";
+        char badge_buf[48];
+        snprintf(badge_buf, sizeof(badge_buf), "%.38s", sname);
+        float badge_x = 148.0f;
+        float badge_w = (float)strlen(badge_buf) * 6.8f + 18.0f;
+        if (badge_w < 80.0f) badge_w = 80.0f;
+        if (badge_w > 260.0f) badge_w = 260.0f;
+        ui_fill_rect(badge_x, 8.0f, badge_w, 22.0f, 0.13f, 0.16f, 0.24f, 0.90f);
+        ui_stroke_rect(badge_x, 8.0f, badge_w, 22.0f, 0.38f, 0.45f, 0.60f, 0.50f);
+        glColor4f(0.84f, 0.90f, 0.98f, 0.95f);
+        ui_draw_text(body_font, badge_x + 9.0f, 23.0f, badge_buf);
 
-        GLuint body_font = g_font_body_base ? g_font_body_base : g_font_title_base;
-        glColor4f(0.80f, 0.86f, 0.94f, 0.90f);
-        win_gl_draw_text(body_font, px + 12.0f, py + 17.0f, "H: Show HUD");
+        // Right: Toolbar buttons (right-aligned)
+        float bx = (float)w - 10.0f;
+        const float by = 6.0f;
+        const float bh = 26.0f;
+        const float gap = 6.0f;
+
+        bx -= 78.0f;
+        ui_draw_button(bx, by, 78.0f, bh, "Options", UI_ACTION_TOGGLE_OPTIONS, st->show_options != 0);
+        bx -= (66.0f + gap);
+        ui_draw_button(bx, by, 66.0f, bh, "Reset", UI_ACTION_RESET_CAM, 0);
+        bx -= (74.0f + gap);
+        ui_draw_button(bx, by, 74.0f, bh, "Default", UI_ACTION_LOAD_DEFAULT, 0);
+        bx -= (100.0f + gap);
+        ui_draw_button(bx, by, 100.0f, bh, "Open Folder", UI_ACTION_OPEN_FOLDER, 0);
+        bx -= (86.0f + gap);
+        ui_draw_button(bx, by, 86.0f, bh, "Open File", UI_ACTION_OPEN_FILE, 0);
+
+        // === 2. RIGHT-HAND OPTIONS PANEL (~260px wide) ===
+        if (st->show_options) {
+            const float pw = 260.0f;
+            const float px = (float)w - pw;
+            const float py = tb_h;
+            float ph = 522.0f;
+            if (py + ph > (float)h) {
+                ph = (float)h - py;
+            }
+            g_panel_x = px;
+            g_panel_y = py;
+            g_panel_w = pw;
+            g_panel_h = ph;
+
+            ui_fill_rect(px, py, pw, ph, 0.055f, 0.063f, 0.094f, 0.88f);
+            ui_stroke_rect(px, py, pw, ph, 0.30f, 0.36f, 0.48f, 0.50f);
+
+            const float pad = 12.0f;
+            const float inner_x = px + pad;
+            const float inner_w = pw - pad * 2.0f;
+            float cy = py + 18.0f;
+
+            // -- SECTION: SCENE --
+            glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
+            ui_draw_text(small_font, inner_x, cy, "SCENE");
+            cy += 6.0f;
+            ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
+            cy += 8.0f;
+
+            ui_draw_button(inner_x, cy, inner_w, 26.0f, "Open .OBJ / atlas.json", UI_ACTION_OPEN_FILE, 0);
+            cy += 31.0f;
+            ui_draw_button(inner_x, cy, inner_w, 26.0f, "Open Folder...", UI_ACTION_OPEN_FOLDER, 0);
+            cy += 31.0f;
+            ui_draw_button(inner_x, cy, inner_w, 26.0f, "Built-in Dungeon", UI_ACTION_LOAD_DEFAULT, 0);
+            cy += 38.0f;
+
+            glColor4f(0.56f, 0.62f, 0.74f, 0.85f);
+            ui_draw_text(small_font, inner_x + 4.0f, cy, "Tip: Drag & drop files here");
+            cy += 18.0f;
+
+            // -- SECTION: FLOORS --
+            glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
+            ui_draw_text(small_font, inner_x, cy, "FLOORS");
+            cy += 6.0f;
+            ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
+            cy += 8.0f;
+
+            float seg_gap = 6.0f;
+            float seg_w = (inner_w - seg_gap * 2.0f) / 3.0f;
+            ui_draw_button(inner_x, cy, seg_w, 26.0f, "All", UI_ACTION_FLOOR_ALL, st->floor_filter == 0);
+            ui_draw_button(inner_x + seg_w + seg_gap, cy, seg_w, 26.0f, "1", UI_ACTION_FLOOR_1, st->floor_filter == 1);
+            ui_draw_button(inner_x + (seg_w + seg_gap) * 2.0f, cy, seg_w, 26.0f, "2", UI_ACTION_FLOOR_2, st->floor_filter == 2);
+            cy += 42.0f;
+
+            // -- SECTION: DISPLAY --
+            glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
+            ui_draw_text(small_font, inner_x, cy, "DISPLAY");
+            cy += 6.0f;
+            ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
+            cy += 6.0f;
+
+            ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "3D Markers", UI_ACTION_TOGGLE_MARKERS, st->markers_on != 0);
+            cy += 26.0f;
+            ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "Floor Grid", UI_ACTION_TOGGLE_GRID, st->show_grid != 0);
+            cy += 26.0f;
+            ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "Wireframe", UI_ACTION_TOGGLE_WIREFRAME, st->wireframe != 0);
+            cy += 26.0f;
+            ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "Auto-Rotate", UI_ACTION_TOGGLE_AUTOROT, st->auto_rotate != 0);
+            cy += 26.0f;
+            ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "Controls Bar", UI_ACTION_TOGGLE_CONTROLS, st->show_controls != 0);
+            cy += 38.0f;
+
+            // -- SECTION: CAMERA PRESETS --
+            glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
+            ui_draw_text(small_font, inner_x, cy, "CAMERA PRESETS");
+            cy += 6.0f;
+            ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
+            cy += 8.0f;
+
+            float half_w = (inner_w - 6.0f) * 0.5f;
+            ui_draw_button(inner_x, cy, half_w, 25.0f, "Isometric", UI_ACTION_CAM_ISO, 0);
+            ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, 25.0f, "Top-Down", UI_ACTION_CAM_TOP, 0);
+            cy += 30.0f;
+            ui_draw_button(inner_x, cy, half_w, 25.0f, "Front", UI_ACTION_CAM_FRONT, 0);
+            ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, 25.0f, "Reset", UI_ACTION_RESET_CAM, 0);
+            cy += 40.0f;
+
+            // -- SECTION: INFO --
+            glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
+            ui_draw_text(small_font, inner_x, cy, "INFO");
+            cy += 6.0f;
+            ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
+            cy += 16.0f;
+
+            char info1[80];
+            char info2[80];
+            char info3[80];
+            snprintf(info1, sizeof(info1), "Scene: %.28s", sname);
+            snprintf(info2, sizeof(info2), "Triangles: %d", st->triangle_count);
+            snprintf(info3, sizeof(info3), "Markers: %d   |   FPS: %d", st->marker_count, st->fps);
+
+            glColor4f(0.80f, 0.85f, 0.94f, 0.94f);
+            ui_draw_text(small_font, inner_x, cy, info1);
+            cy += 16.0f;
+            ui_draw_text(small_font, inner_x, cy, info2);
+            cy += 16.0f;
+            ui_draw_text(small_font, inner_x, cy, info3);
+        }
+
+        // === 3. COMPACT BOTTOM-LEFT CONTROLS STRIP ===
+        if (st->show_controls) {
+            const char* ctrl_str = "L-Drag: Orbit  |  R-Drag: Pan  |  Scroll: Zoom  |  WASD/QE: Fly  |  H: Toggle UI";
+            const float cw = 640.0f;
+            const float ch = 26.0f;
+            const float cx = 12.0f;
+            const float cy = (float)h - ch - 12.0f;
+            ui_fill_rect(cx, cy, cw, ch, 0.055f, 0.063f, 0.094f, 0.82f);
+            ui_stroke_rect(cx, cy, cw, ch, 0.32f, 0.38f, 0.50f, 0.45f);
+            glColor4f(0.78f, 0.84f, 0.94f, 0.92f);
+            ui_draw_text(small_font, cx + 10.0f, cy + 17.0f, ctrl_str);
+        }
+    }
+
+    // === 4. STATUS TOAST (bottom-center) ===
+    if (toast_text && toast_text[0] != '\0' && st->toast_alpha > 0.01f) {
+        float a = st->toast_alpha;
+        if (a > 1.0f) a = 1.0f;
+        size_t tlen = strlen(toast_text);
+        float tw = (float)tlen * 7.2f + 28.0f;
+        if (tw < 140.0f) tw = 140.0f;
+        if (tw > (float)w - 40.0f) tw = (float)w - 40.0f;
+        float th = 30.0f;
+        float tx = ((float)w - tw) * 0.5f;
+        float ty = (float)h - th - 48.0f;
+
+        int is_err = (strncmp(toast_text, "Error", 5) == 0 || strncmp(toast_text, "Failed", 6) == 0);
+        ui_fill_rect(tx, ty, tw, th, 0.06f, 0.07f, 0.11f, 0.90f * a);
+        if (is_err) {
+            ui_stroke_rect(tx, ty, tw, th, 0.92f, 0.32f, 0.30f, 0.95f * a);
+            glColor4f(1.0f, 0.72f, 0.70f, a);
+        } else {
+            ui_stroke_rect(tx, ty, tw, th, 0.92f, 0.72f, 0.34f, 0.90f * a);
+            glColor4f(0.96f, 0.94f, 0.86f, a);
+        }
+        ui_draw_text(body_font, tx + 14.0f, ty + 20.0f, toast_text);
     }
 
     glMatrixMode(GL_MODELVIEW);
@@ -785,6 +1167,87 @@ void win_gl_end_frame(void) {
     if (g_hdc) {
         SwapBuffers(g_hdc);
     }
+}
+
+int32_t win_gl_take_dropped_path(char* out, int32_t cap) {
+    if (!g_has_dropped_path || !out || cap <= 1) {
+        return 0;
+    }
+    size_t len = strlen(g_dropped_path);
+    if ((int32_t)len >= cap) {
+        len = (size_t)(cap - 1);
+    }
+    memcpy(out, g_dropped_path, len);
+    out[len] = '\0';
+    g_has_dropped_path = 0;
+    g_dropped_path[0] = '\0';
+    return (int32_t)len;
+}
+
+int32_t win_gl_open_file_dialog(char* out, int32_t cap) {
+    if (!out || cap <= 1) {
+        return 0;
+    }
+    char path_buf[1024];
+    memset(path_buf, 0, sizeof(path_buf));
+
+    OPENFILENAMEA ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter =
+        "3D Maps (*.obj;*.json)\0*.obj;*.json\0"
+        "Wavefront OBJ (*.obj)\0*.obj\0"
+        "Atlas JSON (*.json)\0*.json\0"
+        "All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = path_buf;
+    ofn.nMaxFile = (DWORD)sizeof(path_buf);
+    ofn.lpstrTitle = "Open 3D Model (.obj) or Atlas (.json)";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if (!GetOpenFileNameA(&ofn)) {
+        return 0;
+    }
+
+    size_t len = strlen(path_buf);
+    if ((int32_t)len >= cap) {
+        len = (size_t)(cap - 1);
+    }
+    memcpy(out, path_buf, len);
+    out[len] = '\0';
+    return (int32_t)len;
+}
+
+int32_t win_gl_open_folder_dialog(char* out, int32_t cap) {
+    if (!out || cap <= 1) {
+        return 0;
+    }
+    BROWSEINFOA bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.hwndOwner = g_hwnd;
+    bi.lpszTitle = "Select a Folder Containing .obj Files or atlas.json";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+
+    LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
+    if (!pidl) {
+        return 0;
+    }
+
+    char path_buf[MAX_PATH];
+    memset(path_buf, 0, sizeof(path_buf));
+    BOOL ok = SHGetPathFromIDListA(pidl, path_buf);
+    CoTaskMemFree((void*)pidl);
+    if (!ok) {
+        return 0;
+    }
+
+    size_t len = strlen(path_buf);
+    if ((int32_t)len >= cap) {
+        len = (size_t)(cap - 1);
+    }
+    memcpy(out, path_buf, len);
+    out[len] = '\0';
+    return (int32_t)len;
 }
 
 int32_t win_gl_save_screenshot_bmp(const char* path) {
@@ -819,7 +1282,7 @@ int32_t win_gl_save_screenshot_bmp(const char* path) {
     header[4] = (uint8_t)((file_size >> 16) & 0xFFu);
     header[5] = (uint8_t)((file_size >> 24) & 0xFFu);
     header[10] = 54u;
-    header[14] = 40u; // BITMAPINFOHEADER size
+    header[14] = 40u;
     header[18] = (uint8_t)((uint32_t)w & 0xFFu);
     header[19] = (uint8_t)(((uint32_t)w >> 8) & 0xFFu);
     header[20] = (uint8_t)(((uint32_t)w >> 16) & 0xFFu);
@@ -828,8 +1291,8 @@ int32_t win_gl_save_screenshot_bmp(const char* path) {
     header[23] = (uint8_t)(((uint32_t)h >> 8) & 0xFFu);
     header[24] = (uint8_t)(((uint32_t)h >> 16) & 0xFFu);
     header[25] = (uint8_t)(((uint32_t)h >> 24) & 0xFFu);
-    header[26] = 1u;  // planes
-    header[28] = 24u; // bits per pixel
+    header[26] = 1u;
+    header[28] = 24u;
     header[34] = (uint8_t)(pixel_data_size & 0xFFu);
     header[35] = (uint8_t)((pixel_data_size >> 8) & 0xFFu);
     header[36] = (uint8_t)((pixel_data_size >> 16) & 0xFFu);
@@ -855,9 +1318,9 @@ int32_t win_gl_save_screenshot_bmp(const char* path) {
     for (int32_t y = 0; ok && y < h; ++y) {
         const uint8_t* src = rgb + (size_t)y * (size_t)row_bytes;
         for (int32_t x = 0; x < w; ++x) {
-            row_buf[x * 3 + 0] = src[x * 3 + 2]; // B
-            row_buf[x * 3 + 1] = src[x * 3 + 1]; // G
-            row_buf[x * 3 + 2] = src[x * 3 + 0]; // R
+            row_buf[x * 3 + 0] = src[x * 3 + 2];
+            row_buf[x * 3 + 1] = src[x * 3 + 1];
+            row_buf[x * 3 + 2] = src[x * 3 + 0];
         }
         if (fwrite(row_buf, 1, row_stride, fp) != row_stride) {
             ok = 0;

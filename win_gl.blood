@@ -1,3 +1,22 @@
+pub const UI_ACTION_NONE: i32 = 0
+pub const UI_ACTION_OPEN_FILE: i32 = 1
+pub const UI_ACTION_OPEN_FOLDER: i32 = 2
+pub const UI_ACTION_LOAD_DEFAULT: i32 = 3
+pub const UI_ACTION_RESET_CAM: i32 = 4
+pub const UI_ACTION_TOGGLE_OPTIONS: i32 = 5
+pub const UI_ACTION_FLOOR_ALL: i32 = 6
+pub const UI_ACTION_FLOOR_1: i32 = 7
+pub const UI_ACTION_FLOOR_2: i32 = 8
+pub const UI_ACTION_TOGGLE_MARKERS: i32 = 9
+pub const UI_ACTION_TOGGLE_GRID: i32 = 10
+pub const UI_ACTION_TOGGLE_WIREFRAME: i32 = 11
+pub const UI_ACTION_TOGGLE_AUTOROT: i32 = 12
+pub const UI_ACTION_TOGGLE_CONTROLS: i32 = 13
+pub const UI_ACTION_CAM_ISO: i32 = 14
+pub const UI_ACTION_CAM_TOP: i32 = 15
+pub const UI_ACTION_CAM_FRONT: i32 = 16
+pub const UI_ACTION_SHOW_UI: i32 = 17
+
 @repr(C) @derive(Copy)
 pub struct WinGlInput {
     pub dt_sec: f32
@@ -11,6 +30,7 @@ pub struct WinGlInput {
     pub toggle_markers: i32
     pub toggle_hud: i32
     pub reset_cam: i32
+    pub ui_action: i32
     pub width: i32
     pub height: i32
 }
@@ -28,14 +48,34 @@ pub fn WinGlInput.zero() -> WinGlInput {
         toggle_markers: 0,
         toggle_hud: 0,
         reset_cam: 0,
+        ui_action: 0,
         width: 1280,
         height: 720,
     }
 }
 
+@repr(C) @derive(Copy)
+pub struct WinGlUiState {
+    pub width: i32
+    pub height: i32
+    pub floor_filter: i32
+    pub markers_on: i32
+    pub show_ui: i32
+    pub show_options: i32
+    pub show_grid: i32
+    pub wireframe: i32
+    pub auto_rotate: i32
+    pub show_controls: i32
+    pub triangle_count: i32
+    pub marker_count: i32
+    pub fps: i32
+    pub toast_alpha: f32
+}
+
 pub extern service WinGl {
     fn open(width: i32, height: i32, title: std.ffi.CStr) -> i32 = "win_gl_open"
     fn poll(mut out: WinGlInput) -> i32 = "win_gl_poll"
+    fn set_render_opts(show_grid: i32, wireframe: i32) -> () = "win_gl_set_render_opts"
     fn begin_frame(
         ex: f32,
         ey: f32,
@@ -60,14 +100,15 @@ pub extern service WinGl {
         b: f32,
         pulse: f32,
     ) -> () = "win_gl_draw_marker"
-    fn draw_hud(
-        w: i32,
-        h: i32,
-        floor_filter: i32,
-        markers_on: i32,
-        show_hud: i32,
-    ) -> () = "win_gl_draw_hud"
+    fn draw_ui(
+        state: WinGlUiState,
+        scene_name: std.ffi.CStr,
+        toast_text: std.ffi.CStr,
+    ) -> () = "win_gl_draw_ui"
     fn end_frame() -> () = "win_gl_end_frame"
+    fn take_dropped_path(@ptr mut out: [u8], cap: i32) -> i32 = "win_gl_take_dropped_path"
+    fn open_file_dialog(@ptr mut out: [u8], cap: i32) -> i32 = "win_gl_open_file_dialog"
+    fn open_folder_dialog(@ptr mut out: [u8], cap: i32) -> i32 = "win_gl_open_folder_dialog"
     fn save_screenshot_bmp(path: std.ffi.CStr) -> i32 = "win_gl_save_screenshot_bmp"
     fn close() -> () = "win_gl_close"
 }
