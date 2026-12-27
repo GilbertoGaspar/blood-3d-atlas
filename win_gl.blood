@@ -1,0 +1,64 @@
+@repr(C) @derive(Copy)
+pub struct WinGlInput {
+    pub dt_sec: f32
+    pub drag_dx: f32
+    pub drag_dy: f32
+    pub pan_dx: f32
+    pub pan_dy: f32
+    pub wheel: f32
+    pub key_mask: u32
+    pub floor_cmd: i32
+    pub toggle_markers: i32
+    pub reset_cam: i32
+    pub width: i32
+    pub height: i32
+}
+
+pub fn WinGlInput.zero() -> WinGlInput {
+    WinGlInput {
+        dt_sec: 0.0,
+        drag_dx: 0.0,
+        drag_dy: 0.0,
+        pan_dx: 0.0,
+        pan_dy: 0.0,
+        wheel: 0.0,
+        key_mask: 0,
+        floor_cmd: -1,
+        toggle_markers: 0,
+        reset_cam: 0,
+        width: 1280,
+        height: 720,
+    }
+}
+
+pub extern service WinGl {
+    fn open(width: i32, height: i32, title: std.ffi.CStr) -> i32 = "win_gl_open"
+    fn poll(mut out: WinGlInput) -> i32 = "win_gl_poll"
+    fn begin_frame(
+        ex: f32,
+        ey: f32,
+        ez: f32,
+        tx: f32,
+        ty: f32,
+        tz: f32,
+        w: i32,
+        h: i32,
+        br: f32,
+        bg: f32,
+        bb: f32,
+    ) -> () = "win_gl_begin_frame"
+    fn draw_triangles(@ptr verts: [f32], vertex_count: i32) -> () = "win_gl_draw_triangles"
+    fn draw_marker(
+        x: f32,
+        y: f32,
+        z: f32,
+        size: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        pulse: f32,
+    ) -> () = "win_gl_draw_marker"
+    fn end_frame() -> () = "win_gl_end_frame"
+    fn save_screenshot_bmp(path: std.ffi.CStr) -> i32 = "win_gl_save_screenshot_bmp"
+    fn close() -> () = "win_gl_close"
+}

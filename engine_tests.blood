@@ -1,0 +1,115 @@
+test "vec3 basic operations" {
+    let a = Vec3.new(1.0, 2.0, 3.0)
+    let b = Vec3.new(4.0, 5.0, 6.0)
+    let sum = Vec3.add(a, b)
+    assert(sum.x == 5.0 && sum.y == 7.0 && sum.z == 9.0)
+
+    let diff = Vec3.sub(b, a)
+    assert(diff.x == 3.0 && diff.y == 3.0 && diff.z == 3.0)
+
+    let d = Vec3.dot(Vec3.new(1.0, 0.0, 0.0), Vec3.new(0.0, 1.0, 0.0))
+    assert(d == 0.0)
+
+    let c = Vec3.cross(Vec3.new(1.0, 0.0, 0.0), Vec3.new(0.0, 1.0, 0.0))
+    assert(c.x == 0.0 && c.y == 0.0 && c.z == 1.0)
+
+    let n = Vec3.normalize(Vec3.new(0.0, 3.0, 4.0))
+    let l = Vec3.len(n)
+    assert(l > 0.999 && l < 1.001)
+}
+
+test "camera orbit pan zoom fly and reset" {
+    let cam = Camera.default_dungeon()
+    let eye0 = Camera.eye(cam)
+    let tgt0 = Camera.target(cam)
+    let dist0 = Vec3.len(Vec3.sub(eye0, tgt0))
+    assert(dist0 > 22.9 && dist0 < 23.1)
+
+    // Orbit drag changes yaw and pitch
+    Camera.apply_input(mut cam, 0.016, 40.0, 20.0, 0.0, 0.0, 0.0, 0)
+    assert(cam.yaw < 0.62)
+    assert(cam.pitch > 0.50)
+
+    // Wheel zoom decreases distance
+    let prev_dist = cam.distance
+    Camera.apply_input(mut cam, 0.016, 0.0, 0.0, 0.0, 0.0, 2.0, 0)
+    assert(cam.distance < prev_dist)
+
+    // WASD + E fly moves target
+    let prev_y = cam.target_y
+    Camera.apply_input(mut cam, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, KEY_W | KEY_E)
+    assert(cam.target_y > prev_y)
+
+    // Reset restores defaults
+    Camera.reset(mut cam)
+    assert(cam.distance == 23.0 && cam.yaw == 0.62)
+}
+
+test "obj loader parses inline quad and computes normal" {
+    let mtl = "newmtl gold\nKd 0.9 0.7 0.2\n"
+    let mats = parse_mtl(mtl)
+    let obj = "usemtl gold\nv 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\nf 1 2 3 4\n"
+    let mesh = parse_obj_text(obj, mats) catch {
+        std.Malformed { .. } => {
+            assert(false)
+            Mesh { verts: [] }
+        }
+    }
+    // 1 quad -> 2 triangles -> 6 vertices -> 54 floats
+    assert(Mesh.vertex_count(mesh) == 6)
+    assert(mesh.verts.len() == 54)
+    // Diffuse color applied
+    assert(mesh.verts[6] > 0.89 && mesh.verts[7] > 0.69 && mesh.verts[8] < 0.21)
+}
+
+test "obj loader loads real KayKit floor_tile_large.obj" {
+    provide { std.sys.Host } {
+        let path = std.path.join(KAYKIT_OBJ_DIR, "floor_tile_large.obj")
+        let mesh = load_obj_file(path) catch {
+            std.sys.IoError { .. } => {
+                assert(false)
+                Mesh { verts: [] }
+            }
+            std.Malformed { .. } => {
+                assert(false)
+                Mesh { verts: [] }
+            }
+        }
+        assert(Mesh.vertex_count(mesh) > 300)
+        assert(mesh.verts.len() % 9 == 0)
+    }
+}
+
+test "scene loads multi-floor KayKit dungeon with floor filtering and markers" {
+    provide { std.sys.Host } {
+        let scene = Scene.load_default() catch {
+            std.sys.IoError { .. } => {
+                assert(false)
+                Scene { all_verts: [], floor1_verts: [], floor2_verts: [], marker_list: [] }
+            }
+            std.Malformed { .. } => {
+                assert(false)
+                Scene { all_verts: [], floor1_verts: [], floor2_verts: [], marker_list: [] }
+            }
+        }
+        let n_all = Scene.vertex_count(scene, 0)
+        let n_f1 = Scene.vertex_count(scene, 1)
+        let n_f2 = Scene.vertex_count(scene, 2)
+        assert(n_f1 > 10000)
+        assert(n_f2 > 5000)
+        assert(n_all == n_f1 + n_f2)
+
+        let ms = Scene.markers(scene)
+        assert(ms.len() == 5)
+        let f1_markers: u64 = 0
+        let f2_markers: u64 = 0
+        for i in 0..ms.len() {
+            if ms[i].floor == 1 {
+                f1_markers += 1
+            } else if ms[i].floor == 2 {
+                f2_markers += 1
+            }
+        }
+        assert(f1_markers == 3 && f2_markers == 2)
+    }
+}

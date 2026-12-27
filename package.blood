@@ -1,0 +1,11 @@
+Package {
+    name: "blood_3d_atlas"
+    entry: "blood_3d_atlas.main"
+    ffi: Ffi {
+        symbols: ["win_gl_*"]
+        windows: Link {
+            c_sources: ["native/win_gl.c"]
+            libs: ["user32", "gdi32", "opengl32"]
+        }
+    }
+}

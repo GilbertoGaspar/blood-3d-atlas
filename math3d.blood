@@ -1,0 +1,202 @@
+pub const KEY_W: u32 = 1
+pub const KEY_S: u32 = 2
+pub const KEY_A: u32 = 4
+pub const KEY_D: u32 = 8
+pub const KEY_Q: u32 = 16
+pub const KEY_E: u32 = 32
+pub const KEY_SHIFT: u32 = 64
+
+@derive(Copy)
+pub struct Vec3 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+}
+
+pub fn Vec3.new(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3 { x: x, y: y, z: z }
+}
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn Vec3.scale(v: Vec3, s: f32) -> Vec3 {
+    Vec3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+pub fn Vec3.len_sq(v: Vec3) -> f32 {
+    Vec3.dot(v, v)
+}
+
+pub fn Vec3.len(v: Vec3) -> f32 {
+    std.f32.sqrt(Vec3.len_sq(v))
+}
+
+pub fn Vec3.normalize(v: Vec3) -> Vec3 {
+    let l = Vec3.len(v)
+    if l > 0.000001 {
+        Vec3.scale(v, 1.0 / l)
+    } else {
+        Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    }
+}
+
+@derive(Copy)
+pub struct Camera {
+    pub target_x: f32
+    pub target_y: f32
+    pub target_z: f32
+    pub yaw: f32
+    pub pitch: f32
+    pub distance: f32
+}
+
+pub fn Camera.default_dungeon() -> Camera {
+    Camera {
+        target_x: -0.5,
+        target_y: 2.2,
+        target_z: -1.0,
+        yaw: 0.62,
+        pitch: 0.50,
+        distance: 23.0,
+    }
+}
+
+pub fn Camera.reset(mut c: Camera) {
+    let def = Camera.default_dungeon()
+    c.target_x = def.target_x
+    c.target_y = def.target_y
+    c.target_z = def.target_z
+    c.yaw = def.yaw
+    c.pitch = def.pitch
+    c.distance = def.distance
+}
+
+pub fn Camera.target(c: Camera) -> Vec3 {
+    Vec3 { x: c.target_x, y: c.target_y, z: c.target_z }
+}
+
+pub fn Camera.eye(c: Camera) -> Vec3 {
+    let cp = std.f32.cos(c.pitch)
+    let sp = std.f32.sin(c.pitch)
+    let cy = std.f32.cos(c.yaw)
+    let sy = std.f32.sin(c.yaw)
+    Vec3 {
+        x: c.target_x + c.distance * cp * sy,
+        y: c.target_y + c.distance * sp,
+        z: c.target_z + c.distance * cp * cy,
+    }
+}
+
+pub fn Camera.forward(c: Camera) -> Vec3 {
+    let e = Camera.eye(c)
+    let t = Camera.target(c)
+    Vec3.normalize(Vec3.sub(t, e))
+}
+
+pub fn Camera.right(c: Camera) -> Vec3 {
+    let fwd = Camera.forward(c)
+    let world_up = Vec3.new(0.0, 1.0, 0.0)
+    Vec3.normalize(Vec3.cross(fwd, world_up))
+}
+
+pub fn Camera.up(c: Camera) -> Vec3 {
+    let fwd = Camera.forward(c)
+    let r = Camera.right(c)
+    Vec3.cross(r, fwd)
+}
+
+pub fn Camera.apply_input(
+    mut c: Camera,
+    dt: f32,
+    drag_dx: f32,
+    drag_dy: f32,
+    pan_dx: f32,
+    pan_dy: f32,
+    wheel: f32,
+    key_mask: u32,
+) {
+    // Left-mouse drag orbits yaw/pitch around the target.
+    if drag_dx != 0.0 || drag_dy != 0.0 {
+        c.yaw -= drag_dx * 0.0065
+        c.pitch = std.f32.clamp(c.pitch + drag_dy * 0.0065, -1.35, 1.48)
+    }
+
+    // Right-mouse drag pans the orbit target in the camera view plane.
+    if pan_dx != 0.0 || pan_dy != 0.0 {
+        let r = Camera.right(c)
+        let u = Camera.up(c)
+        let scale = c.distance * 0.0022
+        let move_r = Vec3.scale(r, -pan_dx * scale)
+        let move_u = Vec3.scale(u, pan_dy * scale)
+        let delta = Vec3.add(move_r, move_u)
+        c.target_x += delta.x
+        c.target_y += delta.y
+        c.target_z += delta.z
+    }
+
+    // Mouse wheel zooms the orbit distance.
+    if wheel != 0.0 {
+        let factor = std.f32.clamp(1.0 - wheel * 0.12, 0.5, 1.8)
+        c.distance = std.f32.clamp(c.distance * factor, 3.0, 65.0)
+    }
+
+    // WASD + QE fly movement of the camera target (Shift boosts speed).
+    if key_mask != 0 && dt > 0.0 {
+        let clamped_dt = std.f32.clamp(dt, 0.0, 0.1)
+        let speed = if (key_mask & KEY_SHIFT) != 0 { 22.0 } else { 10.0 }
+        let step = speed * clamped_dt
+
+        let fwd_raw = Camera.forward(c)
+        let fwd_flat = Vec3.normalize(Vec3.new(fwd_raw.x, 0.0, fwd_raw.z))
+        let r = Camera.right(c)
+
+        let dx: f32 = 0.0
+        let dy: f32 = 0.0
+        let dz: f32 = 0.0
+
+        if (key_mask & KEY_W) != 0 {
+            dx += fwd_flat.x * step
+            dz += fwd_flat.z * step
+        }
+        if (key_mask & KEY_S) != 0 {
+            dx -= fwd_flat.x * step
+            dz -= fwd_flat.z * step
+        }
+        if (key_mask & KEY_D) != 0 {
+            dx += r.x * step
+            dz += r.z * step
+        }
+        if (key_mask & KEY_A) != 0 {
+            dx -= r.x * step
+            dz -= r.z * step
+        }
+        if (key_mask & KEY_E) != 0 {
+            dy += step
+        }
+        if (key_mask & KEY_Q) != 0 {
+            dy -= step
+        }
+
+        c.target_x += dx
+        c.target_y += dy
+        c.target_z += dz
+    }
+}
