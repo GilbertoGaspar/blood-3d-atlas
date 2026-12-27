@@ -1,6 +1,6 @@
 # Blood 3D Atlas
 
-**462 KB native .exe** · **Zero external DLLs** · **~330 ms cold start** · **240 FPS** · **49 ms blood check**
+**462 KB native .exe** · **Zero external DLLs** · **~330 ms cold start** · **861 FPS uncapped** · **49 ms blood check**
 
 <p align="center"><img src="docs/preview.gif" alt="Blood 3D Atlas — animated turntable preview" width="800"></p>
 
@@ -10,14 +10,14 @@ A native Windows 3D interactive dungeon & model atlas written in [Blood](https:/
 
 - **Interactive 3D Viewer UI**:
   - **Top Toolbar**: Scene name badge plus clickable `[ Open File ]`, `[ Open Folder ]`, `[ Default ]`, `[ Reset ]`, and `[ Options ]` buttons with smooth antialiased GPU-textured typography (`Bahnschrift` + `Cascadia Mono`).
-  - **Collapsible Options Side Panel**: Scene actions, Floor filter (`All` / `1` / `2`), Display toggles (`3D Markers`, `Floor Grid`, `Wireframe`, `Auto-Rotate`, `Controls Bar`), Camera Presets (`Isometric`, `Top-Down`, `Front`, `Reset`), and live stats (triangles, markers, FPS).
+  - **Collapsible Options Side Panel**: Scene actions, Floor filter (`All` / `1` / `2`), Display toggles (`3D Markers`, `Floor Grid`, `Wireframe`, `Auto-Rotate`, `Controls Bar`, `VSync`), Camera Presets (`Isometric`, `Top-Down`, `Front`, `Reset`), and live stats (triangles, markers, FPS).
   - **Open File / Open Folder / Drag & Drop**: Open any `.obj` file, multi-piece `atlas.json`, or folder of `.obj` files via native Windows dialogs, drag-and-drop onto the window, or `--open <path>`.
 - **Pure-Blood OBJ/MTL & Atlas Loader** (`obj_loader.blood`, `scene.blood`): parses Wavefront `.obj` meshes and `.mtl` materials (including multi-`mtllib`, negative indices, inline `#` comments, tab delimiters, UTF-8 BOM, and Windows paths), triangulates quads/n-gons, computes normals when missing, auto-fits camera bounds across 500,000x model scales, and packs interleaved 9-float vertices (`px, py, pz, nx, ny, nz, r, g, b`).
 - **Built-in Two-Floor KayKit Dungeon**:
   - **Floor 1**: Great hall with central grate, arched perimeter walls, decorated pillars, grand staircase, chests, banquet table, barrels, wall torches, and banners.
   - **Floor 2**: L-shaped upper gallery with balcony railings, open arched windows, upper sanctum altar with triple candles, and gold vault chest.
   - **Glowing 3D Markers**: Boss encounter, treasure chests, entrance waypoint, and sanctum altar beacons.
-- **Native Win32 + OpenGL Renderer** (`native/win_gl.c`, `win_gl.blood`, `main.blood`): links only Windows system libraries (`user32`, `gdi32`, `opengl32`, `comdlg32`, `shell32`, `ole32`) with zero external DLLs.
+- **Native Win32 + OpenGL Renderer** (`native/win_platform.c`, `gl_font.c`, `gl_scene.c`, `ui_panel.c`, `win_gl.blood`, `main.blood`, `cli.blood`): links only Windows system libraries (`user32`, `gdi32`, `opengl32`, `comdlg32`, `shell32`, `ole32`) with zero external DLLs.
 
 ## Performance
 
@@ -28,7 +28,8 @@ Measured on **AMD Ryzen 9 5900X · NVIDIA RTX 3080 Ti · Windows · `blood build
 | Standalone `.exe` size (zero external DLLs) | **462 KB (0.45 MB)** |
 | Cold launch → parse 37,870 tris → OpenGL init → Frame 1 | **332 ms** avg (`291 ms` warm) |
 | 64-file folder auto-scan → parse → Frame 1 | **415 ms** avg (`295 ms` warm) |
-| 3D frame render time (37,870 tris + 5 beacons + antialiased HUD) | **4.18 ms/frame → 239.2 FPS** *(240 Hz VSync)* |
+| 3D frame render time — Uncapped (`--unlimited-fps`, 1280×720, 37,870 tris + HUD) | **1.16 ms/frame → 860.6 FPS** |
+| 3D frame render time — VSync ON (1280×720, 37,870 tris + HUD) | **4.18 ms/frame → 239.2 FPS** *(240 Hz VSync)* |
 | Peak RAM (`PeakWorkingSet64`, incl. NVIDIA OpenGL driver) | **87.1 MB** |
 | Incremental `blood check` | **48.9 ms** |
 | Release `blood build --release` | **507 ms** |
@@ -53,10 +54,10 @@ Measure-Command { blood build --release blood_3d_atlas.main -o blood-3d-atlas.ex
 # Cold start + 37,870-tri KayKit Dungeon load + Frame 1
 (Measure-Command { .\blood-3d-atlas.exe --frames 1 }).TotalMilliseconds
 
-# Per-frame render time: (t240 - t60) / 180
-$t60  = (Measure-Command { .\blood-3d-atlas.exe --frames 60 }).TotalMilliseconds
-$t240 = (Measure-Command { .\blood-3d-atlas.exe --frames 240 }).TotalMilliseconds
-"ms/frame = {0:F2}, FPS = {1:F1}" -f (($t240 - $t60) / 180), (180000 / ($t240 - $t60))
+# Uncapped per-frame render time: (t1000 - t100) / 900
+$t100  = (Measure-Command { .\blood-3d-atlas.exe --unlimited-fps --frames 100 }).TotalMilliseconds
+$t1000 = (Measure-Command { .\blood-3d-atlas.exe --unlimited-fps --frames 1000 }).TotalMilliseconds
+"ms/frame = {0:F2}, FPS = {1:F1}" -f (($t1000 - $t100) / 900), (900000 / ($t1000 - $t100))
 ```
 
 ## Controls
@@ -111,9 +112,10 @@ blood lint
 # Build native Windows executable
 blood build --release blood_3d_atlas.main -o blood-3d-atlas.exe
 
-# Run interactively (or with turntable auto-rotate)
+# Run interactively (VSync ON by default, or uncapped FPS / turntable auto-rotate)
 .\blood-3d-atlas.exe
-.\blood-3d-atlas.exe --autorotate
+.\blood-3d-atlas.exe --unlimited-fps
+.\blood-3d-atlas.exe --autorotate --unlimited-fps
 
 # Open a custom .obj, atlas.json, or folder
 .\blood-3d-atlas.exe --open path\to\model.obj
