@@ -82,14 +82,23 @@ pub fn strip_utf8_bom(s: str) -> str {
     }
 }
 
+priv fn strip_comment(line: str) -> str {
+    for i in 0..line.len() {
+        if line.byte(i) == 35 {
+            return line[0..i].clone()
+        }
+    }
+    line.clone()
+}
+
 pub fn parse_mtl(text: str) -> Map<str, ColorRgb> {
     let mats: Map<str, ColorRgb> = Map.new()
     let current = ""
     let clean = strip_utf8_bom(text)
     let lines = clean.lines()
     for i in 0..lines.len() {
-        let line = lines[i].trim()
-        if line.is_empty() || line.starts_with("#") {
+        let line = strip_comment(lines[i]).trim()
+        if line.is_empty() {
             continue
         }
         let toks = split_ws(line)
@@ -99,9 +108,9 @@ pub fn parse_mtl(text: str) -> Map<str, ColorRgb> {
                 mats.insert(current.clone(), ColorRgb.white())
             }
         } else if toks.len() >= 4 && toks[0] == "Kd" && !current.is_empty() {
-            let r = std.num.parse_f32(toks[1]) ?? 1.0
-            let g = std.num.parse_f32(toks[2]) ?? 1.0
-            let b = std.num.parse_f32(toks[3]) ?? 1.0
+            let r = std.f32.clamp(std.num.parse_f32(toks[1]) ?? 1.0, 0.0, 1.0)
+            let g = std.f32.clamp(std.num.parse_f32(toks[2]) ?? 1.0, 0.0, 1.0)
+            let b = std.f32.clamp(std.num.parse_f32(toks[3]) ?? 1.0, 0.0, 1.0)
             mats.insert(current.clone(), ColorRgb.new(r, g, b))
         }
     }
@@ -187,8 +196,8 @@ pub fn parse_obj_text(obj_text: str, materials: Map<str, ColorRgb>) -> Mesh fail
     let clean = strip_utf8_bom(obj_text)
     let lines = clean.lines()
     for i in 0..lines.len() {
-        let line = lines[i].trim()
-        if line.is_empty() || line.starts_with("#") {
+        let line = strip_comment(lines[i]).trim()
+        if line.is_empty() {
             continue
         }
         let toks = split_ws(line)
@@ -238,30 +247,41 @@ pub fn parse_obj_text(obj_text: str, materials: Map<str, ColorRgb>) -> Mesh fail
     Mesh { verts: move out }
 }
 
-priv fn find_mtllib_name(obj_text: str) -> Option<str> {
+priv fn find_mtllib_names(obj_text: str) -> Vec<str> {
+    let names: Vec<str> = []
     let clean = strip_utf8_bom(obj_text)
     let lines = clean.lines()
     for i in 0..lines.len() {
-        let line = lines[i].trim()
+        let line = strip_comment(lines[i]).trim()
         if line.len() > 6 && line.starts_with("mtllib") && is_ascii_ws(line.byte(6)) {
             let name = line[6..line.len()].trim()
             if !name.is_empty() {
-                return .Some(move name)
+                names.push(move name)
             }
         }
     }
-    .None
+    names
 }
 
 pub fn load_obj_file(path: str) -> Mesh needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let obj_text = std.sys.Fs.read_text(path)?
     let mats: Map<str, ColorRgb> = Map.new()
-    if find_mtllib_name(obj_text) is .Some(mtl_name) {
+    let mtl_names = find_mtllib_names(obj_text)
+    if !mtl_names.is_empty() {
         let parent = path_parent(path)
-        let mtl_path = std.path.join(parent, mtl_name)
-        if std.sys.Fs.exists(mtl_path)? {
-            let mtl_text = std.sys.Fs.read_text(mtl_path)?
-            mats = parse_mtl(mtl_text)
+        for i in 0..mtl_names.len() {
+            let mtl_path = std.path.join(parent, mtl_names[i])
+            if std.sys.Fs.exists(mtl_path)? {
+                let mtl_text = std.sys.Fs.read_text(mtl_path)?
+                let parsed = parse_mtl(mtl_text)
+                let keys = parsed.keys_view()
+                for j in 0..keys.len() {
+                    let k = keys[j]
+                    if parsed.lookup(k) is .Some(col) {
+                        mats.insert(k.clone(), col)
+                    }
+                }
+            }
         }
     }
     parse_obj_text(obj_text, mats)?

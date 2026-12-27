@@ -249,3 +249,26 @@ test "tiny model bounds, corrupt folder skip, and atlas marker normalization" {
         assert(ms[2].floor == 2 && ms[2].size > 0.79 && ms[2].size < 0.81)
     }
 }
+
+test "inline comments, clamped Kd, and multiple mtllib files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blood_atlas_r3_test_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        let mtl_a = "newmtl red_a # primary\nKd 2.5 -0.3 0.1 # clamped\n"
+        let mtl_b = "newmtl green_b\nKd 0.1 0.9 0.2 # secondary\n"
+        let obj = "mtllib mat_a.mtl # first lib\nmtllib mat_b.mtl # second lib\nv 0 0 0 # p0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nusemtl red_a # use red\nf 1/ 2/ 3/ # face 4\nusemtl green_b # use green\nf 2 4 3 # second tri 1\n"
+        std.sys.write_text(tmp.join("mat_a.mtl")?, mtl_a)?
+        std.sys.write_text(tmp.join("mat_b.mtl")?, mtl_b)?
+        let obj_path = tmp.join("multi.obj")?
+        std.sys.write_text(obj_path, obj)?
+
+        let mesh = load_obj_file(obj_path)?
+        // Exactly 2 triangles (6 vertices) — numbers in inline # comments ignored
+        assert(Mesh.vertex_count(mesh) == 6)
+        // First tri uses clamped red_a: (1.0, 0.0, 0.1)
+        assert(mesh.verts[6] == 1.0 && mesh.verts[7] == 0.0 && mesh.verts[8] > 0.09 && mesh.verts[8] < 0.11)
+        // Second tri (vertex index 3 -> float offset 27) uses green_b from second mtllib: (0.1, 0.9, 0.2)
+        assert(mesh.verts[27 + 6] < 0.15 && mesh.verts[27 + 7] > 0.85 && mesh.verts[27 + 8] > 0.15)
+    }
+}
