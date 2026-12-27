@@ -4,7 +4,12 @@ Package {
     ffi: Ffi {
         symbols: ["win_gl_*"]
         windows: Link {
-            c_sources: ["native/win_gl.c"]
+            c_sources: [
+                "native/win_platform.c",
+                "native/gl_font.c",
+                "native/gl_scene.c",
+                "native/ui_panel.c",
+            ]
             libs: ["user32", "gdi32", "opengl32", "comdlg32", "shell32", "ole32"]
         }
     }
