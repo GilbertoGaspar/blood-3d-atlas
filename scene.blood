@@ -148,7 +148,7 @@ priv struct AtlasPieceJson {
     b: f64 = 0.76
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct AtlasMarkerJson {
     x: f64 = 0.0
     y: f64 = 1.5
