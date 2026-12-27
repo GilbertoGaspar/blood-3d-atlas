@@ -120,9 +120,27 @@ static float g_panel_h = 524.0f;
 static char g_dropped_path[1024];
 static int32_t g_has_dropped_path = 0;
 
-static GLuint g_font_title_base = 0;
-static GLuint g_font_body_base = 0;
-static GLuint g_font_small_base = 0;
+typedef struct GlGlyph {
+    float u0;
+    float v0;
+    float u1;
+    float v1;
+    float w;
+    float h;
+    float xoff;
+    float yoff;
+    float advance;
+} GlGlyph;
+
+typedef struct GlFontAtlas {
+    GLuint tex;
+    float line_height;
+    GlGlyph glyphs[96]; // ASCII 32..127
+} GlFontAtlas;
+
+static GlFontAtlas g_font_title;
+static GlFontAtlas g_font_ui;
+static GlFontAtlas g_font_mono;
 
 static LARGE_INTEGER g_qpc_freq;
 static LARGE_INTEGER g_qpc_prev;
@@ -326,52 +344,178 @@ static void win_gl_setup_gl_state(void) {
     glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 24.0f);
 }
 
-static GLuint win_gl_create_font_list(int height, int weight, const char* face) {
-    if (!g_hdc) return 0;
-    HFONT font = CreateFontA(
-        height, 0, 0, 0, weight, FALSE, FALSE, FALSE,
-        ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face
-    );
-    if (!font) return 0;
-    HFONT old_font = (HFONT)SelectObject(g_hdc, font);
-    GLuint base = glGenLists(96);
-    if (base != 0) {
-        if (!wglUseFontBitmapsA(g_hdc, 32, 96, base)) {
-            glDeleteLists(base, 96);
-            base = 0;
-        }
+static int win_gl_bake_font(
+    GlFontAtlas* out,
+    int pixel_height,
+    int weight,
+    const char* primary_face,
+    const char* fallback_face
+) {
+    memset(out, 0, sizeof(*out));
+    const int atlas_w = 512;
+    const int atlas_h = 256;
+
+    HDC mem_dc = CreateCompatibleDC(NULL);
+    if (!mem_dc) return 0;
+
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = atlas_w;
+    bmi.bmiHeader.biHeight = -atlas_h; // top-down DIB
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* dib_bits = NULL;
+    HBITMAP dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &dib_bits, NULL, 0);
+    if (!dib || !dib_bits) {
+        if (dib) DeleteObject(dib);
+        DeleteDC(mem_dc);
+        return 0;
     }
-    SelectObject(g_hdc, old_font);
-    DeleteObject(font);
-    return base;
+
+    HBITMAP old_bmp = (HBITMAP)SelectObject(mem_dc, dib);
+    memset(dib_bits, 0, (size_t)atlas_w * (size_t)atlas_h * 4u);
+
+    HFONT font = CreateFontA(
+        -pixel_height, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+        ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, primary_face
+    );
+    HFONT old_font = font ? (HFONT)SelectObject(mem_dc, font) : NULL;
+
+    // Check if primary face actually resolved; if not, try fallback
+    char actual_face[64];
+    actual_face[0] = '\0';
+    GetTextFaceA(mem_dc, (int)sizeof(actual_face), actual_face);
+    if (fallback_face && _stricmp(actual_face, primary_face) != 0) {
+        if (old_font) SelectObject(mem_dc, old_font);
+        if (font) DeleteObject(font);
+        font = CreateFontA(
+            -pixel_height, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+            ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, fallback_face
+        );
+        old_font = font ? (HFONT)SelectObject(mem_dc, font) : NULL;
+    }
+
+    SetBkMode(mem_dc, TRANSPARENT);
+    SetTextColor(mem_dc, RGB(255, 255, 255));
+
+    TEXTMETRICA tm;
+    memset(&tm, 0, sizeof(tm));
+    GetTextMetricsA(mem_dc, &tm);
+    int line_h = tm.tmHeight > 0 ? tm.tmHeight : pixel_height;
+    out->line_height = (float)line_h;
+
+    int pen_x = 2;
+    int pen_y = 2;
+    int row_h = line_h + 4;
+
+    for (int ch_code = 32; ch_code <= 126; ++ch_code) {
+        char ch = (char)ch_code;
+        SIZE sz;
+        sz.cx = pixel_height / 2;
+        sz.cy = line_h;
+        GetTextExtentPoint32A(mem_dc, &ch, 1, &sz);
+
+        int pad_x = 2;
+        int pad_y = 1;
+        int cell_w = (int)sz.cx + pad_x * 2;
+        int cell_h = line_h + pad_y * 2;
+        if (cell_w < 4) cell_w = 4;
+
+        if (pen_x + cell_w + 2 > atlas_w) {
+            pen_x = 2;
+            pen_y += row_h;
+        }
+        if (pen_y + cell_h + 2 > atlas_h) {
+            break;
+        }
+
+        TextOutA(mem_dc, pen_x + pad_x, pen_y + pad_y, &ch, 1);
+
+        GlGlyph* g = &out->glyphs[ch_code - 32];
+        g->u0 = (float)pen_x / (float)atlas_w;
+        g->v0 = (float)pen_y / (float)atlas_h;
+        g->u1 = (float)(pen_x + cell_w) / (float)atlas_w;
+        g->v1 = (float)(pen_y + cell_h) / (float)atlas_h;
+        g->w = (float)cell_w;
+        g->h = (float)cell_h;
+        g->xoff = (float)(-pad_x);
+        g->yoff = (float)(-pad_y);
+        g->advance = (float)sz.cx;
+
+        pen_x += cell_w + 2;
+    }
+
+    GdiFlush();
+
+    // Convert grayscale BGRA DIB into crisp white-with-alpha RGBA texture
+    size_t px_count = (size_t)atlas_w * (size_t)atlas_h;
+    uint8_t* rgba = (uint8_t*)malloc(px_count * 4u);
+    if (rgba) {
+        const uint8_t* src = (const uint8_t*)dib_bits;
+        for (size_t i = 0; i < px_count; ++i) {
+            uint8_t b = src[i * 4 + 0];
+            uint8_t g = src[i * 4 + 1];
+            uint8_t r = src[i * 4 + 2];
+            uint8_t lum = r;
+            if (g > lum) lum = g;
+            if (b > lum) lum = b;
+            // Subtle gamma lift for razor-crisp antialiased strokes on dark UI
+            uint8_t alpha = 0;
+            if (lum > 0) {
+                float a = powf((float)lum / 255.0f, 0.80f);
+                int ai = (int)(a * 255.0f + 0.5f);
+                if (ai > 255) ai = 255;
+                alpha = (uint8_t)ai;
+            }
+            rgba[i * 4 + 0] = 255u;
+            rgba[i * 4 + 1] = 255u;
+            rgba[i * 4 + 2] = 255u;
+            rgba[i * 4 + 3] = alpha;
+        }
+
+        glGenTextures(1, &out->tex);
+        glBindTexture(GL_TEXTURE_2D, out->tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, atlas_w, atlas_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        free(rgba);
+    }
+
+    if (old_font) SelectObject(mem_dc, old_font);
+    if (font) DeleteObject(font);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(dib);
+    DeleteDC(mem_dc);
+    return out->tex != 0 ? 1 : 0;
+}
+
+static void win_gl_free_font(GlFontAtlas* font) {
+    if (font && font->tex != 0) {
+        glDeleteTextures(1, &font->tex);
+        font->tex = 0;
+    }
 }
 
 static void win_gl_init_fonts(void) {
-    g_font_title_base = win_gl_create_font_list(-15, FW_BOLD, "Segoe UI");
-    if (!g_font_title_base) g_font_title_base = win_gl_create_font_list(-15, FW_BOLD, "Consolas");
-
-    g_font_body_base = win_gl_create_font_list(-13, FW_NORMAL, "Segoe UI");
-    if (!g_font_body_base) g_font_body_base = win_gl_create_font_list(-13, FW_NORMAL, "Consolas");
-
-    g_font_small_base = win_gl_create_font_list(-12, FW_SEMIBOLD, "Consolas");
-    if (!g_font_small_base) g_font_small_base = g_font_body_base;
+    win_gl_bake_font(&g_font_title, 17, FW_BOLD,     "Bahnschrift",   "Segoe UI");
+    win_gl_bake_font(&g_font_ui,    14, FW_NORMAL,   "Bahnschrift",   "Segoe UI");
+    win_gl_bake_font(&g_font_mono,  13, FW_NORMAL,   "Cascadia Mono", "Consolas");
 }
 
 void win_gl_close(void) {
     if (g_hglrc) {
-        if (g_font_title_base != 0) {
-            glDeleteLists(g_font_title_base, 96);
-            g_font_title_base = 0;
-        }
-        if (g_font_body_base != 0) {
-            glDeleteLists(g_font_body_base, 96);
-            g_font_body_base = 0;
-        }
-        if (g_font_small_base != 0 && g_font_small_base != g_font_body_base) {
-            glDeleteLists(g_font_small_base, 96);
-        }
-        g_font_small_base = 0;
+        win_gl_free_font(&g_font_title);
+        win_gl_free_font(&g_font_ui);
+        win_gl_free_font(&g_font_mono);
 
         wglMakeCurrent(NULL, NULL);
         wglDeleteContext(g_hglrc);
@@ -834,13 +978,49 @@ static void ui_hline(float x1, float x2, float y, float r, float g, float b, flo
     glEnd();
 }
 
-static void ui_draw_text(GLuint font_base, float x, float y, const char* text) {
-    if (font_base == 0 || !text) return;
-    size_t len = strlen(text);
-    if (len == 0) return;
-    glRasterPos2f(x, y);
-    glListBase(font_base - 32u);
-    glCallLists((GLsizei)len, GL_UNSIGNED_BYTE, text);
+static float font_measure_text(const GlFontAtlas* font, const char* text) {
+    if (!font || font->tex == 0 || !text) return 0.0f;
+    float w = 0.0f;
+    for (const unsigned char* p = (const unsigned char*)text; *p; ++p) {
+        unsigned char c = *p;
+        if (c >= 32 && c <= 126) {
+            w += font->glyphs[c - 32].advance;
+        }
+    }
+    return w;
+}
+
+static void ui_draw_text(const GlFontAtlas* font, float x, float y, const char* text) {
+    if (!font || font->tex == 0 || !text || text[0] == '\0') return;
+
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, font->tex);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+    float pen_x = floorf(x + 0.5f);
+    float pen_y = floorf(y + 0.5f);
+
+    glBegin(GL_QUADS);
+    for (const unsigned char* p = (const unsigned char*)text; *p; ++p) {
+        unsigned char c = *p;
+        if (c < 32 || c > 126) continue;
+        const GlGlyph* g = &font->glyphs[c - 32];
+        float x0 = pen_x + g->xoff;
+        float y0 = pen_y + g->yoff;
+        float x1 = x0 + g->w;
+        float y1 = y0 + g->h;
+
+        glTexCoord2f(g->u0, g->v0); glVertex2f(x0, y0);
+        glTexCoord2f(g->u1, g->v0); glVertex2f(x1, y0);
+        glTexCoord2f(g->u1, g->v1); glVertex2f(x1, y1);
+        glTexCoord2f(g->u0, g->v1); glVertex2f(x0, y1);
+
+        pen_x += g->advance;
+    }
+    glEnd();
+
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDisable(GL_TEXTURE_2D);
 }
 
 static void ui_register_rect(float x, float y, float w, float h, int32_t action) {
@@ -874,21 +1054,19 @@ static void ui_draw_button(
         ui_stroke_rect(x, y, w, h, 0.34f, 0.40f, 0.52f, 0.55f);
     }
 
-    GLuint font = g_font_body_base ? g_font_body_base : g_font_title_base;
+    const GlFontAtlas* font = &g_font_ui;
     if (active) {
         glColor4f(1.0f, 0.97f, 0.90f, 1.0f);
     } else if (hovered) {
         glColor4f(0.98f, 0.99f, 1.0f, 1.0f);
     } else {
-        glColor4f(0.84f, 0.88f, 0.95f, 0.96f);
+        glColor4f(0.86f, 0.90f, 0.96f, 0.98f);
     }
 
-    // Center label roughly inside button
-    size_t len = strlen(label);
-    float approx_w = (float)len * 6.4f;
-    float tx = x + (w - approx_w) * 0.5f;
+    float tw = font_measure_text(font, label);
+    float tx = x + (w - tw) * 0.5f;
     if (tx < x + 6.0f) tx = x + 6.0f;
-    float ty = y + h * 0.5f + 4.5f;
+    float ty = y + (h - font->line_height) * 0.5f;
     ui_draw_text(font, tx, ty, label);
 }
 
@@ -907,13 +1085,12 @@ static void ui_draw_toggle_row(
         ui_fill_rect(x, y, w, h, 0.09f, 0.11f, 0.16f, 0.55f);
     }
 
-    GLuint body_f = g_font_body_base ? g_font_body_base : g_font_title_base;
-    GLuint badge_f = g_font_small_base ? g_font_small_base : body_f;
+    const GlFontAtlas* ui_f = &g_font_ui;
+    const GlFontAtlas* mono_f = &g_font_mono;
 
     glColor4f(0.86f, 0.90f, 0.96f, 0.96f);
-    ui_draw_text(body_f, x + 8.0f, y + h * 0.5f + 4.5f, label);
+    ui_draw_text(ui_f, x + 8.0f, y + (h - ui_f->line_height) * 0.5f, label);
 
-    // Pill badge on right
     float pill_w = 38.0f;
     float pill_h = 18.0f;
     float pill_x = x + w - pill_w - 6.0f;
@@ -922,12 +1099,14 @@ static void ui_draw_toggle_row(
         ui_fill_rect(pill_x, pill_y, pill_w, pill_h, 0.18f, 0.56f, 0.36f, 0.92f);
         ui_stroke_rect(pill_x, pill_y, pill_w, pill_h, 0.36f, 0.85f, 0.56f, 0.85f);
         glColor4f(0.95f, 1.0f, 0.97f, 1.0f);
-        ui_draw_text(badge_f, pill_x + 11.0f, pill_y + 13.0f, "ON");
+        float pw_txt = font_measure_text(mono_f, "ON");
+        ui_draw_text(mono_f, pill_x + (pill_w - pw_txt) * 0.5f, pill_y + (pill_h - mono_f->line_height) * 0.5f, "ON");
     } else {
         ui_fill_rect(pill_x, pill_y, pill_w, pill_h, 0.18f, 0.20f, 0.26f, 0.85f);
         ui_stroke_rect(pill_x, pill_y, pill_w, pill_h, 0.36f, 0.40f, 0.50f, 0.60f);
         glColor4f(0.64f, 0.68f, 0.78f, 0.90f);
-        ui_draw_text(badge_f, pill_x + 8.0f, pill_y + 13.0f, "OFF");
+        float pw_txt = font_measure_text(mono_f, "OFF");
+        ui_draw_text(mono_f, pill_x + (pill_w - pw_txt) * 0.5f, pill_y + (pill_h - mono_f->line_height) * 0.5f, "OFF");
     }
 }
 
@@ -945,7 +1124,7 @@ void win_gl_draw_ui(
     g_options_visible = st->show_options ? 1 : 0;
     g_ui_rect_count = 0;
 
-    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_LINE_BIT | GL_LIST_BIT);
+    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_LINE_BIT | GL_TEXTURE_BIT);
 
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
@@ -961,9 +1140,9 @@ void win_gl_draw_ui(
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    GLuint title_font = g_font_title_base ? g_font_title_base : g_font_body_base;
-    GLuint body_font  = g_font_body_base ? g_font_body_base : title_font;
-    GLuint small_font = g_font_small_base ? g_font_small_base : body_font;
+    const GlFontAtlas* title_font = &g_font_title;
+    const GlFontAtlas* ui_font    = &g_font_ui;
+    const GlFontAtlas* mono_font  = &g_font_mono;
 
     if (!st->show_ui) {
         ui_draw_button(12.0f, 10.0f, 118.0f, 26.0f, "H: Show UI", UI_ACTION_SHOW_UI, 0);
@@ -976,19 +1155,22 @@ void win_gl_draw_ui(
 
         // Left: Title + Scene name badge
         glColor4f(0.98f, 0.84f, 0.52f, 1.0f);
-        ui_draw_text(title_font, 14.0f, 24.5f, "BLOOD 3D ATLAS");
+        const char* app_title = "BLOOD 3D ATLAS";
+        ui_draw_text(title_font, 14.0f, (tb_h - title_font->line_height) * 0.5f + 1.0f, app_title);
 
         const char* sname = (scene_name && scene_name[0] != '\0') ? scene_name : "KayKit Dungeon";
         char badge_buf[48];
         snprintf(badge_buf, sizeof(badge_buf), "%.38s", sname);
-        float badge_x = 148.0f;
-        float badge_w = (float)strlen(badge_buf) * 6.8f + 18.0f;
-        if (badge_w < 80.0f) badge_w = 80.0f;
-        if (badge_w > 260.0f) badge_w = 260.0f;
+        float title_w = font_measure_text(title_font, app_title);
+        float badge_x = 14.0f + title_w + 16.0f;
+        float badge_txt_w = font_measure_text(mono_font, badge_buf);
+        float badge_w = badge_txt_w + 18.0f;
+        if (badge_w < 84.0f) badge_w = 84.0f;
+        if (badge_w > 280.0f) badge_w = 280.0f;
         ui_fill_rect(badge_x, 8.0f, badge_w, 22.0f, 0.13f, 0.16f, 0.24f, 0.90f);
         ui_stroke_rect(badge_x, 8.0f, badge_w, 22.0f, 0.38f, 0.45f, 0.60f, 0.50f);
         glColor4f(0.84f, 0.90f, 0.98f, 0.95f);
-        ui_draw_text(body_font, badge_x + 9.0f, 23.0f, badge_buf);
+        ui_draw_text(mono_font, badge_x + (badge_w - badge_txt_w) * 0.5f, 8.0f + (22.0f - mono_font->line_height) * 0.5f, badge_buf);
 
         // Right: Toolbar buttons (right-aligned)
         float bx = (float)w - 10.0f;
@@ -1012,7 +1194,7 @@ void win_gl_draw_ui(
             const float pw = 260.0f;
             const float px = (float)w - pw;
             const float py = tb_h;
-            float ph = 522.0f;
+            float ph = 532.0f;
             if (py + ph > (float)h) {
                 ph = (float)h - py;
             }
@@ -1027,12 +1209,12 @@ void win_gl_draw_ui(
             const float pad = 12.0f;
             const float inner_x = px + pad;
             const float inner_w = pw - pad * 2.0f;
-            float cy = py + 18.0f;
+            float cy = py + 10.0f;
 
             // -- SECTION: SCENE --
             glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
-            ui_draw_text(small_font, inner_x, cy, "SCENE");
-            cy += 6.0f;
+            ui_draw_text(ui_font, inner_x, cy, "SCENE");
+            cy += ui_font->line_height + 3.0f;
             ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
             cy += 8.0f;
 
@@ -1041,16 +1223,16 @@ void win_gl_draw_ui(
             ui_draw_button(inner_x, cy, inner_w, 26.0f, "Open Folder...", UI_ACTION_OPEN_FOLDER, 0);
             cy += 31.0f;
             ui_draw_button(inner_x, cy, inner_w, 26.0f, "Built-in Dungeon", UI_ACTION_LOAD_DEFAULT, 0);
-            cy += 38.0f;
+            cy += 30.0f;
 
             glColor4f(0.56f, 0.62f, 0.74f, 0.85f);
-            ui_draw_text(small_font, inner_x + 4.0f, cy, "Tip: Drag & drop files here");
-            cy += 18.0f;
+            ui_draw_text(mono_font, inner_x + 2.0f, cy, "Tip: Drag & drop files here");
+            cy += mono_font->line_height + 10.0f;
 
             // -- SECTION: FLOORS --
             glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
-            ui_draw_text(small_font, inner_x, cy, "FLOORS");
-            cy += 6.0f;
+            ui_draw_text(ui_font, inner_x, cy, "FLOORS");
+            cy += ui_font->line_height + 3.0f;
             ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
             cy += 8.0f;
 
@@ -1059,12 +1241,12 @@ void win_gl_draw_ui(
             ui_draw_button(inner_x, cy, seg_w, 26.0f, "All", UI_ACTION_FLOOR_ALL, st->floor_filter == 0);
             ui_draw_button(inner_x + seg_w + seg_gap, cy, seg_w, 26.0f, "1", UI_ACTION_FLOOR_1, st->floor_filter == 1);
             ui_draw_button(inner_x + (seg_w + seg_gap) * 2.0f, cy, seg_w, 26.0f, "2", UI_ACTION_FLOOR_2, st->floor_filter == 2);
-            cy += 42.0f;
+            cy += 36.0f;
 
             // -- SECTION: DISPLAY --
             glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
-            ui_draw_text(small_font, inner_x, cy, "DISPLAY");
-            cy += 6.0f;
+            ui_draw_text(ui_font, inner_x, cy, "DISPLAY");
+            cy += ui_font->line_height + 3.0f;
             ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
             cy += 6.0f;
 
@@ -1077,12 +1259,12 @@ void win_gl_draw_ui(
             ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "Auto-Rotate", UI_ACTION_TOGGLE_AUTOROT, st->auto_rotate != 0);
             cy += 26.0f;
             ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "Controls Bar", UI_ACTION_TOGGLE_CONTROLS, st->show_controls != 0);
-            cy += 38.0f;
+            cy += 32.0f;
 
             // -- SECTION: CAMERA PRESETS --
             glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
-            ui_draw_text(small_font, inner_x, cy, "CAMERA PRESETS");
-            cy += 6.0f;
+            ui_draw_text(ui_font, inner_x, cy, "CAMERA PRESETS");
+            cy += ui_font->line_height + 3.0f;
             ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
             cy += 8.0f;
 
@@ -1092,41 +1274,42 @@ void win_gl_draw_ui(
             cy += 30.0f;
             ui_draw_button(inner_x, cy, half_w, 25.0f, "Front", UI_ACTION_CAM_FRONT, 0);
             ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, 25.0f, "Reset", UI_ACTION_RESET_CAM, 0);
-            cy += 40.0f;
+            cy += 35.0f;
 
             // -- SECTION: INFO --
             glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
-            ui_draw_text(small_font, inner_x, cy, "INFO");
-            cy += 6.0f;
+            ui_draw_text(ui_font, inner_x, cy, "INFO");
+            cy += ui_font->line_height + 3.0f;
             ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += 16.0f;
+            cy += 7.0f;
 
             char info1[80];
             char info2[80];
             char info3[80];
             snprintf(info1, sizeof(info1), "Scene: %.28s", sname);
             snprintf(info2, sizeof(info2), "Triangles: %d", st->triangle_count);
-            snprintf(info3, sizeof(info3), "Markers: %d   |   FPS: %d", st->marker_count, st->fps);
+            snprintf(info3, sizeof(info3), "Markers: %d  |  FPS: %d", st->marker_count, st->fps);
 
             glColor4f(0.80f, 0.85f, 0.94f, 0.94f);
-            ui_draw_text(small_font, inner_x, cy, info1);
-            cy += 16.0f;
-            ui_draw_text(small_font, inner_x, cy, info2);
-            cy += 16.0f;
-            ui_draw_text(small_font, inner_x, cy, info3);
+            ui_draw_text(mono_font, inner_x, cy, info1);
+            cy += mono_font->line_height + 3.0f;
+            ui_draw_text(mono_font, inner_x, cy, info2);
+            cy += mono_font->line_height + 3.0f;
+            ui_draw_text(mono_font, inner_x, cy, info3);
         }
 
         // === 3. COMPACT BOTTOM-LEFT CONTROLS STRIP ===
         if (st->show_controls) {
             const char* ctrl_str = "L-Drag: Orbit  |  R-Drag: Pan  |  Scroll: Zoom  |  WASD/QE: Fly  |  H: Toggle UI";
-            const float cw = 640.0f;
+            float ctrl_txt_w = font_measure_text(mono_font, ctrl_str);
+            const float cw = ctrl_txt_w + 22.0f;
             const float ch = 26.0f;
             const float cx = 12.0f;
             const float cy = (float)h - ch - 12.0f;
-            ui_fill_rect(cx, cy, cw, ch, 0.055f, 0.063f, 0.094f, 0.82f);
+            ui_fill_rect(cx, cy, cw, ch, 0.055f, 0.063f, 0.094f, 0.84f);
             ui_stroke_rect(cx, cy, cw, ch, 0.32f, 0.38f, 0.50f, 0.45f);
-            glColor4f(0.78f, 0.84f, 0.94f, 0.92f);
-            ui_draw_text(small_font, cx + 10.0f, cy + 17.0f, ctrl_str);
+            glColor4f(0.80f, 0.86f, 0.95f, 0.94f);
+            ui_draw_text(mono_font, cx + 11.0f, cy + (ch - mono_font->line_height) * 0.5f, ctrl_str);
         }
     }
 
@@ -1134,8 +1317,8 @@ void win_gl_draw_ui(
     if (toast_text && toast_text[0] != '\0' && st->toast_alpha > 0.01f) {
         float a = st->toast_alpha;
         if (a > 1.0f) a = 1.0f;
-        size_t tlen = strlen(toast_text);
-        float tw = (float)tlen * 7.2f + 28.0f;
+        float toast_txt_w = font_measure_text(ui_font, toast_text);
+        float tw = toast_txt_w + 28.0f;
         if (tw < 140.0f) tw = 140.0f;
         if (tw > (float)w - 40.0f) tw = (float)w - 40.0f;
         float th = 30.0f;
@@ -1143,7 +1326,7 @@ void win_gl_draw_ui(
         float ty = (float)h - th - 48.0f;
 
         int is_err = (strncmp(toast_text, "Error", 5) == 0 || strncmp(toast_text, "Failed", 6) == 0);
-        ui_fill_rect(tx, ty, tw, th, 0.06f, 0.07f, 0.11f, 0.90f * a);
+        ui_fill_rect(tx, ty, tw, th, 0.06f, 0.07f, 0.11f, 0.92f * a);
         if (is_err) {
             ui_stroke_rect(tx, ty, tw, th, 0.92f, 0.32f, 0.30f, 0.95f * a);
             glColor4f(1.0f, 0.72f, 0.70f, a);
@@ -1151,7 +1334,7 @@ void win_gl_draw_ui(
             ui_stroke_rect(tx, ty, tw, th, 0.92f, 0.72f, 0.34f, 0.90f * a);
             glColor4f(0.96f, 0.94f, 0.86f, a);
         }
-        ui_draw_text(body_font, tx + 14.0f, ty + 20.0f, toast_text);
+        ui_draw_text(ui_font, tx + (tw - toast_txt_w) * 0.5f, ty + (th - ui_font->line_height) * 0.5f, toast_text);
     }
 
     glMatrixMode(GL_MODELVIEW);
