@@ -819,10 +819,21 @@ void win_gl_begin_frame(
     glClearColor(br, bg, bb, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
+    float dx = ex - tx;
+    float dy = ey - ty;
+    float dz = ez - tz;
+    float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (dist < 0.01f) dist = 0.01f;
+    float zfar = fmaxf(20.0f, dist * 20.0f);
+    float znear = fmaxf(0.001f, dist * 0.002f);
+    if (znear < zfar / 50000.0f) {
+        znear = zfar / 50000.0f;
+    }
+
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     float aspect = (float)w / (float)h;
-    win_gl_set_perspective(50.0f, aspect, 0.1f, 500.0f);
+    win_gl_set_perspective(50.0f, aspect, znear, zfar);
 
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
