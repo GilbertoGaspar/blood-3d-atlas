@@ -125,7 +125,7 @@ pub fn Bounds3.radius(b: Bounds3) -> f32 {
     let dy = (b.max_y - b.min_y) * 0.5
     let dz = (b.max_z - b.min_z) * 0.5
     let r = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
-    if r > 0.25 { r } else { 0.25 }
+    if r <= 0.00001 { 0.5 } else { std.f32.max(0.001, r) }
 }
 
 @derive(Copy)
@@ -171,7 +171,7 @@ pub fn Camera.fit_bounds(mut c: Camera, b: Bounds3) {
     c.scene_radius = r
     c.yaw = 0.62
     c.pitch = 0.50
-    c.distance = std.f32.max(1.5, r * 1.65)
+    c.distance = std.f32.max(0.01, r * 1.65)
 }
 
 pub fn Camera.set_isometric(mut c: Camera, b: Bounds3) {
@@ -187,7 +187,7 @@ pub fn Camera.set_top_down(mut c: Camera, b: Bounds3) {
     c.scene_radius = r
     c.yaw = 0.0
     c.pitch = 1.48
-    c.distance = std.f32.max(1.8, r * 1.85)
+    c.distance = std.f32.max(0.012, r * 1.85)
 }
 
 pub fn Camera.set_front(mut c: Camera, b: Bounds3) {
@@ -199,7 +199,7 @@ pub fn Camera.set_front(mut c: Camera, b: Bounds3) {
     c.scene_radius = r
     c.yaw = 0.0
     c.pitch = 0.18
-    c.distance = std.f32.max(1.5, r * 1.65)
+    c.distance = std.f32.max(0.01, r * 1.65)
 }
 
 pub fn Camera.step_autorotate(mut c: Camera, dt: f32) {
@@ -274,9 +274,9 @@ pub fn Camera.apply_input(
 
     // Mouse wheel zooms the orbit distance proportionally to scene scale.
     if wheel != 0.0 {
-        let radius = if c.scene_radius > 0.25 { c.scene_radius } else { 1.0 }
-        let min_dist = std.f32.max(0.25, radius * 0.12)
-        let max_dist = std.f32.max(12.0, radius * 6.0)
+        let radius = if c.scene_radius > 0.001 { c.scene_radius } else { 0.001 }
+        let min_dist = std.f32.max(0.002, radius * 0.12)
+        let max_dist = std.f32.max(1.0, radius * 8.0)
         let factor = std.f32.clamp(1.0 - wheel * 0.12, 0.5, 1.8)
         c.distance = std.f32.clamp(c.distance * factor, min_dist, max_dist)
     }
@@ -284,8 +284,8 @@ pub fn Camera.apply_input(
     // WASD + QE fly movement of the camera target (scaled to scene_radius; Shift boosts speed).
     if key_mask != 0 && dt > 0.0 {
         let clamped_dt = std.f32.clamp(dt, 0.0, 0.1)
-        let radius = if c.scene_radius > 0.25 { c.scene_radius } else { 1.0 }
-        let base_speed = std.f32.max(1.5, radius * 0.72)
+        let radius = if c.scene_radius > 0.001 { c.scene_radius } else { 0.001 }
+        let base_speed = std.f32.max(0.02, radius * 0.72)
         let speed = if (key_mask & KEY_SHIFT) != 0 { base_speed * 2.2 } else { base_speed }
         let step = speed * clamped_dt
 

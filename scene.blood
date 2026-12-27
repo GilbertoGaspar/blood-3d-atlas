@@ -217,15 +217,17 @@ priv fn load_atlas_json(path: str) -> Scene needs { std.sys.Fs } fails { std.sys
     let markers: Vec<Marker> = []
     for i in 0..doc.markers.len() {
         let m = doc.markers[i]
+        let m_size = if m.size > 0.0001 { m.size.to_f32() } else { 0.5 }
+        let m_floor = if m.floor == 2 { 2 } else { 1 }
         markers.push(Marker {
             x: m.x.to_f32(),
             y: m.y.to_f32(),
             z: m.z.to_f32(),
-            size: m.size.to_f32(),
+            size: m_size,
             r: m.r.to_f32(),
             g: m.g.to_f32(),
             b: m.b.to_f32(),
-            floor: m.floor,
+            floor: m_floor,
         })
     }
 
@@ -282,11 +284,15 @@ priv fn load_obj_directory(dir_path: str) -> Scene needs { std.sys.Fs } fails { 
     }
 
     // Load meshes first so we can compute a clean non-overlapping grid spacing.
+    // Skip any corrupted or unreadable .obj files so one bad file doesn't abort the folder.
     let meshes: Vec<Mesh> = []
     let max_span: f32 = 1.0
     for i in 0..count {
         let full = std.path.join(dir_path, obj_names[i])
-        let m = load_obj_file(full)?
+        let m = load_obj_file(full) catch {
+            std.sys.IoError { .. } => continue
+            std.Malformed { .. } => continue
+        }
         let mb = Bounds3.from_verts(m.verts.view_of())
         let sx = mb.max_x - mb.min_x
         let sz = mb.max_z - mb.min_z
@@ -297,12 +303,17 @@ priv fn load_obj_directory(dir_path: str) -> Scene needs { std.sys.Fs } fails { 
         meshes.push(move m)
     }
 
-    // Compute grid columns ~= ceil(sqrt(count))
+    let loaded_count = meshes.len()
+    if loaded_count == 0 {
+        fail std.Malformed { at: 0 }
+    }
+
+    // Compute grid columns ~= ceil(sqrt(loaded_count))
     let cols: u64 = 1
-    while cols * cols < count {
+    while cols * cols < loaded_count {
         cols += 1
     }
-    let rows = (count + cols - 1) / cols
+    let rows = (loaded_count + cols - 1) / cols
     let spacing = max_span + 1.2
     let half_w = ((cols - 1).to_f32()) * spacing * 0.5
     let half_d = ((rows - 1).to_f32()) * spacing * 0.5
