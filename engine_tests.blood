@@ -45,16 +45,44 @@ test "camera orbit pan zoom fly and reset" {
     assert(cam.distance == 23.0 && cam.yaw == 0.62)
 }
 
+test "bounds3 fit_bounds presets and autorotate" {
+    let b = Bounds3 {
+        min_x: -2.0,
+        min_y: 0.0,
+        min_z: -4.0,
+        max_x: 6.0,
+        max_y: 4.0,
+        max_z: 4.0,
+    }
+    let center = Bounds3.center(b)
+    assert(center.x == 2.0 && center.y == 2.0 && center.z == 0.0)
+    let r = Bounds3.radius(b)
+    assert(r > 5.5 && r < 6.5)
+
+    let cam = Camera.default_dungeon()
+    Camera.fit_bounds(mut cam, b)
+    assert(cam.target_x == 2.0 && cam.target_y == 2.0 && cam.target_z == 0.0)
+    assert(cam.distance > r && cam.scene_radius == r)
+
+    Camera.set_top_down(mut cam, b)
+    assert(cam.pitch > 1.4 && cam.yaw == 0.0)
+
+    Camera.set_front(mut cam, b)
+    assert(cam.pitch < 0.25 && cam.yaw == 0.0)
+
+    Camera.set_isometric(mut cam, b)
+    assert(cam.yaw > 0.5 && cam.pitch > 0.4)
+
+    let yaw0 = cam.yaw
+    Camera.step_autorotate(mut cam, 0.05)
+    assert(cam.yaw > yaw0)
+}
+
 test "obj loader parses inline quad and computes normal" {
     let mtl = "newmtl gold\nKd 0.9 0.7 0.2\n"
     let mats = parse_mtl(mtl)
     let obj = "usemtl gold\nv 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\nf 1 2 3 4\n"
-    let mesh = parse_obj_text(obj, mats) catch {
-        std.Malformed { .. } => {
-            assert(false)
-            Mesh { verts: [] }
-        }
-    }
+    let mesh = parse_obj_text(obj, mats)?
     // 1 quad -> 2 triangles -> 6 vertices -> 54 floats
     assert(Mesh.vertex_count(mesh) == 6)
     assert(mesh.verts.len() == 54)
@@ -65,16 +93,7 @@ test "obj loader parses inline quad and computes normal" {
 test "obj loader loads real KayKit floor_tile_large.obj" {
     provide { std.sys.Host } {
         let path = std.path.join(KAYKIT_OBJ_DIR, "floor_tile_large.obj")
-        let mesh = load_obj_file(path) catch {
-            std.sys.IoError { .. } => {
-                assert(false)
-                Mesh { verts: [] }
-            }
-            std.Malformed { .. } => {
-                assert(false)
-                Mesh { verts: [] }
-            }
-        }
+        let mesh = load_obj_file(path)?
         assert(Mesh.vertex_count(mesh) > 300)
         assert(mesh.verts.len() % 9 == 0)
     }
@@ -82,22 +101,16 @@ test "obj loader loads real KayKit floor_tile_large.obj" {
 
 test "scene loads multi-floor KayKit dungeon with floor filtering and markers" {
     provide { std.sys.Host } {
-        let scene = Scene.load_default() catch {
-            std.sys.IoError { .. } => {
-                assert(false)
-                Scene { all_verts: [], floor1_verts: [], floor2_verts: [], marker_list: [] }
-            }
-            std.Malformed { .. } => {
-                assert(false)
-                Scene { all_verts: [], floor1_verts: [], floor2_verts: [], marker_list: [] }
-            }
-        }
+        let scene = Scene.load_default()?
         let n_all = Scene.vertex_count(scene, 0)
         let n_f1 = Scene.vertex_count(scene, 1)
         let n_f2 = Scene.vertex_count(scene, 2)
         assert(n_f1 > 10000)
         assert(n_f2 > 5000)
         assert(n_all == n_f1 + n_f2)
+        assert(Scene.triangle_count(scene, 0) == n_all / 3)
+        assert(scene.name == "KayKit Dungeon")
+        assert(scene.bounds.max_x > 8.0 && scene.bounds.min_x < -8.0)
 
         let ms = Scene.markers(scene)
         assert(ms.len() == 5)
@@ -111,5 +124,44 @@ test "scene loads multi-floor KayKit dungeon with floor filtering and markers" {
             }
         }
         assert(f1_markers == 3 && f2_markers == 2)
+    }
+}
+
+test "scene load_path loads single KayKit obj" {
+    provide { std.sys.Host } {
+        let path = std.path.join(KAYKIT_OBJ_DIR, "chest_gold.obj")
+        let scene = Scene.load_path(path)?
+        assert(scene.name == "chest_gold.obj")
+        assert(Scene.triangle_count(scene, 1) > 100)
+        assert(Scene.triangle_count(scene, 2) == 0)
+        assert(scene.bounds.max_y > 0.5)
+    }
+}
+
+test "scene load_path loads temp folder of objs and atlas.json" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blood_atlas_test_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let obj_a = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+        let obj_b = "v 0 0 0\nv 0 0 1\nv 0 2 0\nf 1 2 3\n"
+        std.sys.write_text(tmp.join("a.obj")?, obj_a)?
+        std.sys.write_text(tmp.join("b.obj")?, obj_b)?
+
+        // Directory without atlas.json loads all .obj files in a grid
+        let dir_scene = Scene.load_path(dir)?
+        assert(Scene.triangle_count(dir_scene, 0) == 2)
+        assert(dir_scene.bounds.max_y >= 2.0)
+
+        // Adding atlas.json takes precedence and supports multi-floor + markers
+        let atlas = "{\"name\":\"Mini Keep\",\"pieces\":[{\"file\":\"a.obj\",\"x\":0,\"y\":0,\"z\":0,\"floor\":1},{\"file\":\"b.obj\",\"x\":2,\"y\":4,\"z\":0,\"floor\":2}],\"markers\":[{\"x\":1,\"y\":2,\"z\":0,\"size\":0.5,\"r\":1,\"g\":0.2,\"b\":0.2,\"floor\":1}]}"
+        let atlas_path = tmp.join("atlas.json")?
+        std.sys.write_text(atlas_path, atlas)?
+
+        let json_scene = Scene.load_path(dir)?
+        assert(json_scene.name == "Mini Keep")
+        assert(Scene.triangle_count(json_scene, 1) == 1)
+        assert(Scene.triangle_count(json_scene, 2) == 1)
+        assert(Scene.markers(json_scene).len() == 1)
     }
 }

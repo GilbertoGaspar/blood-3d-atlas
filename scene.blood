@@ -13,6 +13,8 @@ pub struct Marker {
 }
 
 pub struct Scene {
+    pub name: str
+    pub bounds: Bounds3
     pub all_verts: Vec<f32>
     pub floor1_verts: Vec<f32>
     pub floor2_verts: Vec<f32>
@@ -37,6 +39,34 @@ pub fn Scene.vertex_count(s: Scene, floor: i32) -> u64 {
     Scene.verts_for_floor(s, floor).len() / 9
 }
 
+pub fn Scene.triangle_count(s: Scene, floor: i32) -> u64 {
+    Scene.verts_for_floor(s, floor).len() / 27
+}
+
+priv fn place_from_dir(
+    mut cache: Map<str, Mesh>,
+    mut floor_buf: Vec<f32>,
+    base_dir: str,
+    asset_name: str,
+    tx: f32,
+    ty: f32,
+    tz: f32,
+    rot_y_deg: f32,
+    scale: f32,
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = std.path.join(base_dir, asset_name)
+    if cache.get_view(path) is .Some(m) {
+        append_transformed(mut floor_buf, m, tx, ty, tz, rot_y_deg, scale, tint_r, tint_g, tint_b)
+        return
+    }
+    let loaded = load_obj_file(path)?
+    append_transformed(mut floor_buf, loaded, tx, ty, tz, rot_y_deg, scale, tint_r, tint_g, tint_b)
+    cache.insert(move path, move loaded)
+}
+
 priv fn place(
     mut cache: Map<str, Mesh>,
     mut floor_buf: Vec<f32>,
@@ -50,14 +80,275 @@ priv fn place(
     tint_g: f32,
     tint_b: f32,
 ) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    if cache.get_view(asset_name) is .Some(m) {
-        append_transformed(mut floor_buf, m, tx, ty, tz, rot_y_deg, scale, tint_r, tint_g, tint_b)
-        return
+    place_from_dir(mut cache, mut floor_buf, KAYKIT_OBJ_DIR, asset_name, tx, ty, tz, rot_y_deg, scale, tint_r, tint_g, tint_b)?
+}
+
+priv fn combine_floors(f1: [f32], f2: [f32]) -> Vec<f32> {
+    let all: Vec<f32> = Vec.with_capacity(f1.len() + f2.len())
+    for i in 0..f1.len() {
+        all.push(f1[i])
     }
-    let path = std.path.join(KAYKIT_OBJ_DIR, asset_name)
-    let loaded = load_obj_file(path)?
-    append_transformed(mut floor_buf, loaded, tx, ty, tz, rot_y_deg, scale, tint_r, tint_g, tint_b)
-    cache.insert(asset_name.clone(), move loaded)
+    for i in 0..f2.len() {
+        all.push(f2[i])
+    }
+    all
+}
+
+priv fn ascii_ends_with_ci(s: str, suffix_lower: str) -> bool {
+    let sl = s.len()
+    let sufl = suffix_lower.len()
+    if sl < sufl {
+        return false
+    }
+    let start = sl - sufl
+    for i in 0..sufl {
+        let mut_b = s.byte(start + i)
+        let lower_b = if mut_b >= 65 && mut_b <= 90 { mut_b + 32 } else { mut_b }
+        if lower_b != suffix_lower.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn path_basename(path: str) -> str {
+    let trimmed = path.trim()
+    let end = trimmed.len()
+    while end > 0 && (trimmed.byte(end - 1) == 47 || trimmed.byte(end - 1) == 92) {
+        end -= 1
+    }
+    if end == 0 {
+        return "Scene"
+    }
+    let start: u64 = 0
+    for i in 0..end {
+        let b = trimmed.byte(i)
+        if b == 47 || b == 92 {
+            start = i + 1
+        }
+    }
+    if start < end {
+        trimmed[start..end].clone()
+    } else {
+        "Scene"
+    }
+}
+
+@derive(std.Json)
+priv struct AtlasPieceJson {
+    file: str
+    x: f64 = 0.0
+    y: f64 = 0.0
+    z: f64 = 0.0
+    rot_y: f64 = 0.0
+    scale: f64 = 1.0
+    floor: i32 = 1
+    r: f64 = 0.82
+    g: f64 = 0.80
+    b: f64 = 0.76
+}
+
+@derive(std.Json)
+priv struct AtlasMarkerJson {
+    x: f64 = 0.0
+    y: f64 = 1.5
+    z: f64 = 0.0
+    size: f64 = 0.5
+    r: f64 = 1.0
+    g: f64 = 0.3
+    b: f64 = 0.3
+    floor: i32 = 1
+}
+
+@derive(std.Json)
+priv struct AtlasDocJson {
+    name: str = ""
+    pieces: Vec<AtlasPieceJson> = []
+    markers: Vec<AtlasMarkerJson> = []
+}
+
+priv fn load_atlas_json(path: str) -> Scene needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    let doc = std.json.decode<AtlasDocJson>(text) catch {
+        std.json.Bad { .. } => fail std.Malformed { at: 0 }
+    }
+    let base_dir = std.path.parent(path) catch { NotFound { .. } => "." }
+    let cache: Map<str, Mesh> = Map.new()
+    let f1: Vec<f32> = []
+    let f2: Vec<f32> = []
+
+    for i in 0..doc.pieces.len() {
+        let p = doc.pieces[i]
+        let s = if p.scale > 0.0001 { p.scale.to_f32() } else { 1.0 }
+        if p.floor == 2 {
+            place_from_dir(
+                mut cache,
+                mut f2,
+                base_dir,
+                p.file,
+                p.x.to_f32(),
+                p.y.to_f32(),
+                p.z.to_f32(),
+                p.rot_y.to_f32(),
+                s,
+                p.r.to_f32(),
+                p.g.to_f32(),
+                p.b.to_f32(),
+            )?
+        } else {
+            place_from_dir(
+                mut cache,
+                mut f1,
+                base_dir,
+                p.file,
+                p.x.to_f32(),
+                p.y.to_f32(),
+                p.z.to_f32(),
+                p.rot_y.to_f32(),
+                s,
+                p.r.to_f32(),
+                p.g.to_f32(),
+                p.b.to_f32(),
+            )?
+        }
+    }
+
+    let markers: Vec<Marker> = []
+    for i in 0..doc.markers.len() {
+        let m = doc.markers[i]
+        markers.push(Marker {
+            x: m.x.to_f32(),
+            y: m.y.to_f32(),
+            z: m.z.to_f32(),
+            size: m.size.to_f32(),
+            r: m.r.to_f32(),
+            g: m.g.to_f32(),
+            b: m.b.to_f32(),
+            floor: m.floor,
+        })
+    }
+
+    let all = combine_floors(f1.view_of(), f2.view_of())
+    let bounds = Bounds3.from_verts(all.view_of())
+    let scene_name = if doc.name.is_empty() { path_basename(path) } else { doc.name.clone() }
+    Scene {
+        name: move scene_name,
+        bounds: bounds,
+        all_verts: move all,
+        floor1_verts: move f1,
+        floor2_verts: move f2,
+        marker_list: move markers,
+    }
+}
+
+priv fn load_single_obj(path: str) -> Scene needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let mesh = load_obj_file(path)?
+    let f1: Vec<f32> = Vec.with_capacity(mesh.verts.len())
+    append_transformed(mut f1, mesh, 0.0, 0.0, 0.0, 0.0, 1.0, 0.84, 0.82, 0.78)
+    let f2: Vec<f32> = []
+    let all = combine_floors(f1.view_of(), f2.view_of())
+    let bounds = Bounds3.from_verts(all.view_of())
+    Scene {
+        name: path_basename(path),
+        bounds: bounds,
+        all_verts: move all,
+        floor1_verts: move f1,
+        floor2_verts: move f2,
+        marker_list: [],
+    }
+}
+
+priv fn load_obj_directory(dir_path: str) -> Scene needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let atlas_path = std.path.join(dir_path, "atlas.json")
+    if std.sys.Fs.exists(atlas_path)? {
+        return load_atlas_json(atlas_path)?
+    }
+
+    let entries = std.sys.Fs.list(dir_path)?
+    let obj_names: Vec<str> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.kind == .File && ascii_ends_with_ci(e.name, ".obj") {
+            obj_names.push(e.name.clone())
+        }
+    }
+    obj_names.sort()
+
+    let max_files: u64 = 64
+    let count = if obj_names.len() > max_files { max_files } else { obj_names.len() }
+    if count == 0 {
+        fail std.Malformed { at: 0 }
+    }
+
+    // Load meshes first so we can compute a clean non-overlapping grid spacing.
+    let meshes: Vec<Mesh> = []
+    let max_span: f32 = 1.0
+    for i in 0..count {
+        let full = std.path.join(dir_path, obj_names[i])
+        let m = load_obj_file(full)?
+        let mb = Bounds3.from_verts(m.verts.view_of())
+        let sx = mb.max_x - mb.min_x
+        let sz = mb.max_z - mb.min_z
+        let span = std.f32.max(sx, sz)
+        if span > max_span {
+            max_span = span
+        }
+        meshes.push(move m)
+    }
+
+    // Compute grid columns ~= ceil(sqrt(count))
+    let cols: u64 = 1
+    while cols * cols < count {
+        cols += 1
+    }
+    let rows = (count + cols - 1) / cols
+    let spacing = max_span + 1.2
+    let half_w = ((cols - 1).to_f32()) * spacing * 0.5
+    let half_d = ((rows - 1).to_f32()) * spacing * 0.5
+
+    let f1: Vec<f32> = []
+    for i in 0..meshes.len() {
+        let col = i % cols
+        let row = i / cols
+        let gx = col.to_f32() * spacing - half_w
+        let gz = row.to_f32() * spacing - half_d
+        // Subtle warm/cool tint variation per item so individual meshes stand out
+        let tint_shift = ((i % 4).to_f32()) * 0.04
+        append_transformed(
+            mut f1,
+            meshes[i],
+            gx,
+            0.0,
+            gz,
+            0.0,
+            1.0,
+            0.76 + tint_shift,
+            0.74 + tint_shift * 0.5,
+            0.72 - tint_shift * 0.3,
+        )
+    }
+
+    let f2: Vec<f32> = []
+    let all = combine_floors(f1.view_of(), f2.view_of())
+    let bounds = Bounds3.from_verts(all.view_of())
+    Scene {
+        name: path_basename(dir_path),
+        bounds: bounds,
+        all_verts: move all,
+        floor1_verts: move f1,
+        floor2_verts: move f2,
+        marker_list: [],
+    }
+}
+
+pub fn Scene.load_path(path: str) -> Scene needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if ascii_ends_with_ci(path, ".obj") {
+        return load_single_obj(path)?
+    }
+    if ascii_ends_with_ci(path, ".json") {
+        return load_atlas_json(path)?
+    }
+    load_obj_directory(path)?
 }
 
 pub fn Scene.load_default() -> Scene needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -191,14 +482,8 @@ pub fn Scene.load_default() -> Scene needs { std.sys.Fs } fails { std.sys.IoErro
     place(mut cache, mut f2, "banner_yellow.obj", 0.0, 4.1, -9.45, 0.0, 1.0, 0.94, 0.78, 0.24)?
     place(mut cache, mut f2, "chest_gold.obj", 7.2, 4.05, -5.5, -90.0, 1.15, 0.96, 0.78, 0.24)?
 
-    // Combine Floor 1 + Floor 2 into all_verts
-    let all: Vec<f32> = Vec.with_capacity(f1.len() + f2.len())
-    for i in 0..f1.len() {
-        all.push(f1[i])
-    }
-    for i in 0..f2.len() {
-        all.push(f2[i])
-    }
+    let all = combine_floors(f1.view_of(), f2.view_of())
+    let bounds = Bounds3.from_verts(all.view_of())
 
     // Glowing 3D Atlas Markers: Boss, Chests, Waypoint, Sanctum Altar
     let markers: Vec<Marker> = [
@@ -215,6 +500,8 @@ pub fn Scene.load_default() -> Scene needs { std.sys.Fs } fails { std.sys.IoErro
     ]
 
     Scene {
+        name: "KayKit Dungeon",
+        bounds: bounds,
         all_verts: move all,
         floor1_verts: move f1,
         floor2_verts: move f2,

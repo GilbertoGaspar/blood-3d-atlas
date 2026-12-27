@@ -59,6 +59,76 @@ pub fn Vec3.normalize(v: Vec3) -> Vec3 {
 }
 
 @derive(Copy)
+pub struct Bounds3 {
+    pub min_x: f32
+    pub min_y: f32
+    pub min_z: f32
+    pub max_x: f32
+    pub max_y: f32
+    pub max_z: f32
+}
+
+pub fn Bounds3.empty() -> Bounds3 {
+    Bounds3 {
+        min_x: -1.0,
+        min_y: 0.0,
+        min_z: -1.0,
+        max_x: 1.0,
+        max_y: 2.0,
+        max_z: 1.0,
+    }
+}
+
+pub fn Bounds3.from_verts(verts: [f32]) -> Bounds3 {
+    let vcount = verts.len() / 9
+    if vcount == 0 {
+        return Bounds3.empty()
+    }
+    let min_x = verts[0]
+    let min_y = verts[1]
+    let min_z = verts[2]
+    let max_x = min_x
+    let max_y = min_y
+    let max_z = min_z
+    for i in 1..vcount {
+        let base = i * 9
+        let x = verts[base]
+        let y = verts[base + 1]
+        let z = verts[base + 2]
+        if x < min_x { min_x = x }
+        if y < min_y { min_y = y }
+        if z < min_z { min_z = z }
+        if x > max_x { max_x = x }
+        if y > max_y { max_y = y }
+        if z > max_z { max_z = z }
+    }
+    Bounds3 {
+        min_x: min_x,
+        min_y: min_y,
+        min_z: min_z,
+        max_x: max_x,
+        max_y: max_y,
+        max_z: max_z,
+    }
+}
+
+pub fn Bounds3.center(b: Bounds3) -> Vec3 {
+    Vec3 {
+        x: (b.min_x + b.max_x) * 0.5,
+        y: (b.min_y + b.max_y) * 0.5,
+        z: (b.min_z + b.max_z) * 0.5,
+    }
+}
+
+pub fn Bounds3.radius(b: Bounds3) -> f32 {
+    let dx = (b.max_x - b.min_x) * 0.5
+    let dy = (b.max_y - b.min_y) * 0.5
+    let dz = (b.max_z - b.min_z) * 0.5
+    let r = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    if r > 0.25 { r } else { 0.25 }
+}
+
+@derive(Copy)
 pub struct Camera {
     pub target_x: f32
     pub target_y: f32
@@ -66,6 +136,7 @@ pub struct Camera {
     pub yaw: f32
     pub pitch: f32
     pub distance: f32
+    pub scene_radius: f32
 }
 
 pub fn Camera.default_dungeon() -> Camera {
@@ -76,6 +147,7 @@ pub fn Camera.default_dungeon() -> Camera {
         yaw: 0.62,
         pitch: 0.50,
         distance: 23.0,
+        scene_radius: 14.0,
     }
 }
 
@@ -87,6 +159,54 @@ pub fn Camera.reset(mut c: Camera) {
     c.yaw = def.yaw
     c.pitch = def.pitch
     c.distance = def.distance
+    c.scene_radius = def.scene_radius
+}
+
+pub fn Camera.fit_bounds(mut c: Camera, b: Bounds3) {
+    let center = Bounds3.center(b)
+    let r = Bounds3.radius(b)
+    c.target_x = center.x
+    c.target_y = center.y
+    c.target_z = center.z
+    c.scene_radius = r
+    c.yaw = 0.62
+    c.pitch = 0.50
+    c.distance = std.f32.max(1.5, r * 1.65)
+}
+
+pub fn Camera.set_isometric(mut c: Camera, b: Bounds3) {
+    Camera.fit_bounds(mut c, b)
+}
+
+pub fn Camera.set_top_down(mut c: Camera, b: Bounds3) {
+    let center = Bounds3.center(b)
+    let r = Bounds3.radius(b)
+    c.target_x = center.x
+    c.target_y = center.y
+    c.target_z = center.z
+    c.scene_radius = r
+    c.yaw = 0.0
+    c.pitch = 1.48
+    c.distance = std.f32.max(1.8, r * 1.85)
+}
+
+pub fn Camera.set_front(mut c: Camera, b: Bounds3) {
+    let center = Bounds3.center(b)
+    let r = Bounds3.radius(b)
+    c.target_x = center.x
+    c.target_y = center.y
+    c.target_z = center.z
+    c.scene_radius = r
+    c.yaw = 0.0
+    c.pitch = 0.18
+    c.distance = std.f32.max(1.5, r * 1.65)
+}
+
+pub fn Camera.step_autorotate(mut c: Camera, dt: f32) {
+    if dt > 0.0 {
+        let clamped_dt = std.f32.clamp(dt, 0.0, 0.1)
+        c.yaw += clamped_dt * 0.45
+    }
 }
 
 pub fn Camera.target(c: Camera) -> Vec3 {
@@ -152,16 +272,21 @@ pub fn Camera.apply_input(
         c.target_z += delta.z
     }
 
-    // Mouse wheel zooms the orbit distance.
+    // Mouse wheel zooms the orbit distance proportionally to scene scale.
     if wheel != 0.0 {
+        let radius = if c.scene_radius > 0.25 { c.scene_radius } else { 1.0 }
+        let min_dist = std.f32.max(0.25, radius * 0.12)
+        let max_dist = std.f32.max(12.0, radius * 6.0)
         let factor = std.f32.clamp(1.0 - wheel * 0.12, 0.5, 1.8)
-        c.distance = std.f32.clamp(c.distance * factor, 3.0, 65.0)
+        c.distance = std.f32.clamp(c.distance * factor, min_dist, max_dist)
     }
 
-    // WASD + QE fly movement of the camera target (Shift boosts speed).
+    // WASD + QE fly movement of the camera target (scaled to scene_radius; Shift boosts speed).
     if key_mask != 0 && dt > 0.0 {
         let clamped_dt = std.f32.clamp(dt, 0.0, 0.1)
-        let speed = if (key_mask & KEY_SHIFT) != 0 { 22.0 } else { 10.0 }
+        let radius = if c.scene_radius > 0.25 { c.scene_radius } else { 1.0 }
+        let base_speed = std.f32.max(1.5, radius * 0.72)
+        let speed = if (key_mask & KEY_SHIFT) != 0 { base_speed * 2.2 } else { base_speed }
         let step = speed * clamped_dt
 
         let fwd_raw = Camera.forward(c)
