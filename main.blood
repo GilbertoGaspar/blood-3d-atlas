@@ -374,7 +374,7 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
         }
 
         // Camera update
-        let step_dt: f32 = if capturing { 0.18 } else { input.dt_sec }
+        let step_dt: f32 = if capturing { 0.033 } else { input.dt_sec }
         Camera.apply_input(
             mut cam,
             input.dt_sec,
@@ -386,11 +386,11 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
             input.key_mask,
         )
         if auto_rotate {
-            if capturing {
+            if capturing && cfg.frames > 0 {
                 if frame_count > 0 {
-                    // Fixed 0.18s (2 x 0.09s = 0.081 rad/frame) for smooth turntable capture
-                    Camera.step_autorotate(mut cam, 0.09)
-                    Camera.step_autorotate(mut cam, 0.09)
+                    // Exact 2*pi / N yaw increment for a mathematically seamless 360-deg loop
+                    let step_yaw: f32 = 6.2831853 / cfg.frames.to_f32()
+                    cam.yaw += step_yaw
                 }
             } else {
                 Camera.step_autorotate(mut cam, input.dt_sec)
