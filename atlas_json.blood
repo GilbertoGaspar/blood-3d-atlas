@@ -1,0 +1,109 @@
+@derive(std.Json)
+priv struct AtlasPieceJson {
+    file: str
+    x: f64 = 0.0
+    y: f64 = 0.0
+    z: f64 = 0.0
+    rot_y: f64 = 0.0
+    scale: f64 = 1.0
+    floor: i32 = 1
+    r: f64 = 0.82
+    g: f64 = 0.80
+    b: f64 = 0.76
+}
+
+@derive(std.Json, Copy)
+priv struct AtlasMarkerJson {
+    x: f64 = 0.0
+    y: f64 = 1.5
+    z: f64 = 0.0
+    size: f64 = 0.5
+    r: f64 = 1.0
+    g: f64 = 0.3
+    b: f64 = 0.3
+    floor: i32 = 1
+}
+
+@derive(std.Json)
+priv struct AtlasDocJson {
+    name: str = ""
+    pieces: Vec<AtlasPieceJson> = []
+    markers: Vec<AtlasMarkerJson> = []
+}
+
+priv fn load_atlas_json(path: str) -> Scene needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw_text = std.sys.Fs.read_text(path)?
+    let text = strip_utf8_bom(raw_text)
+    let doc = std.json.decode<AtlasDocJson>(text) catch {
+        std.json.Bad { .. } => fail std.Malformed { at: 0 }
+    }
+    let base_dir = path_parent(path)
+    let cache: Map<str, Mesh> = Map.new()
+    let f1: Vec<f32> = []
+    let f2: Vec<f32> = []
+
+    for i in 0..doc.pieces.len() {
+        let p = doc.pieces[i]
+        let s = if p.scale > 0.0001 { p.scale.to_f32() } else { 1.0 }
+        if p.floor == 2 {
+            place_from_dir(
+                mut cache,
+                mut f2,
+                base_dir,
+                p.file,
+                p.x.to_f32(),
+                p.y.to_f32(),
+                p.z.to_f32(),
+                p.rot_y.to_f32(),
+                s,
+                p.r.to_f32(),
+                p.g.to_f32(),
+                p.b.to_f32(),
+            )?
+        } else {
+            place_from_dir(
+                mut cache,
+                mut f1,
+                base_dir,
+                p.file,
+                p.x.to_f32(),
+                p.y.to_f32(),
+                p.z.to_f32(),
+                p.rot_y.to_f32(),
+                s,
+                p.r.to_f32(),
+                p.g.to_f32(),
+                p.b.to_f32(),
+            )?
+        }
+    }
+
+    let markers: Vec<Marker> = []
+    for i in 0..doc.markers.len() {
+        let m = doc.markers[i]
+        let m_size = if m.size > 0.0001 { m.size.to_f32() } else { 0.5 }
+        let m_floor = if m.floor == 2 { 2 } else { 1 }
+        markers.push(Marker {
+            x: m.x.to_f32(),
+            y: m.y.to_f32(),
+            z: m.z.to_f32(),
+            size: m_size,
+            r: m.r.to_f32(),
+            g: m.g.to_f32(),
+            b: m.b.to_f32(),
+            floor: m_floor,
+        })
+    }
+
+    let all = combine_floors(f1.view_of(), f2.view_of())
+    let bounds = Bounds3.from_verts(all.view_of())
+    let scene_name = if doc.name.is_empty() { path_basename(path) } else { doc.name.clone() }
+    Scene {
+        name: move scene_name,
+        bounds: bounds,
+        all_verts: move all,
+        floor1_verts: move f1,
+        floor2_verts: move f2,
+        marker_list: move markers,
+    }
+}
