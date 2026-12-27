@@ -9,11 +9,13 @@ priv struct CliConfig {
     open_path: Option<str>
     frames: u64
     screenshot: Option<str>
+    capture_dir: Option<str>
     floor: i32
     width: i32
     height: i32
     wireframe: bool
     top_down: bool
+    autorotate: bool
     show_help: bool
 }
 
@@ -22,11 +24,13 @@ priv fn default_config() -> CliConfig {
         open_path: .None,
         frames: 0,
         screenshot: .None,
+        capture_dir: .None,
         floor: 0,
         width: 1280,
         height: 720,
         wireframe: false,
         top_down: false,
+        autorotate: false,
         show_help: false,
     }
 }
@@ -42,11 +46,13 @@ Options:
   --open PATH          Open a .obj file, atlas.json, or folder of .obj files
   --frames N           Render N frames then exit (0 = interactive until closed/Esc)
   --screenshot PATH    Save a 24-bit BMP screenshot on the final frame before closing
+  --capture-dir DIR    Save every frame as DIR/frame_NNNN.bmp (use with --frames N)
   --floor 0|1|2        Initial floor filter (0 = all, 1 = floor 1, 2 = floor 2)
   --width N            Window width in pixels (default: 1280)
   --height N           Window height in pixels (default: 720)
   --wireframe          Start in wireframe display mode
   --top-down           Start with Top-Down camera preset
+  --autorotate         Start with smooth turntable auto-rotate enabled
   --help               Show this help message
 
 Controls:
@@ -92,6 +98,12 @@ priv fn parse_args(args: [str]) -> CliConfig fails { CliError } {
             }
             cfg.screenshot = .Some(args[i + 1].clone())
             i += 2
+        } else if arg == "--capture-dir" {
+            if i + 1 >= args.len() {
+                fail CliError { message: "missing value for --capture-dir" }
+            }
+            cfg.capture_dir = .Some(args[i + 1].clone())
+            i += 2
         } else if arg == "--floor" {
             if i + 1 >= args.len() {
                 fail CliError { message: "missing value for --floor" }
@@ -133,6 +145,9 @@ priv fn parse_args(args: [str]) -> CliConfig fails { CliError } {
             i += 1
         } else if arg == "--top-down" {
             cfg.top_down = true
+            i += 1
+        } else if arg == "--autorotate" {
+            cfg.autorotate = true
             i += 1
         } else if !arg.starts_with("-") && cfg.open_path.is_none() {
             cfg.open_path = .Some(arg.clone())
@@ -189,6 +204,14 @@ priv fn draw_ui_overlay(
     }
 }
 
+priv fn format_frame_path(dir: str, idx: u64) -> str {
+    let d3 = (idx / 1000) % 10
+    let d2 = (idx / 100) % 10
+    let d1 = (idx / 10) % 10
+    let d0 = idx % 10
+    "$dir/frame_$d3$d2$d1$d0.bmp"
+}
+
 priv fn save_screenshot(path: str) -> bool needs { WinGl } fails { std.Malformed } {
     provide { std.mem.Arena } {
         let c_path = std.ffi.CStr.from_str(path)?
@@ -226,8 +249,13 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
     let show_markers: bool = true
     let show_grid: bool = true
     let wireframe: bool = cfg.wireframe
-    let auto_rotate: bool = false
+    let auto_rotate: bool = cfg.autorotate
     let show_controls: bool = true
+    let capturing: bool = cfg.capture_dir.is_some()
+
+    if cfg.capture_dir is .Some(cap_dir) {
+        std.sys.Fs.make_dir_all(cap_dir)?
+    }
 
     let toast_text: str = if !is_default_scene {
         "Loaded: ${scene.name}"
@@ -346,6 +374,7 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
         }
 
         // Camera update
+        let step_dt: f32 = if capturing { 0.18 } else { input.dt_sec }
         Camera.apply_input(
             mut cam,
             input.dt_sec,
@@ -357,10 +386,19 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
             input.key_mask,
         )
         if auto_rotate {
-            Camera.step_autorotate(mut cam, input.dt_sec)
+            if capturing {
+                if frame_count > 0 {
+                    // Fixed 0.18s (2 x 0.09s = 0.081 rad/frame) for smooth turntable capture
+                    Camera.step_autorotate(mut cam, 0.09)
+                    Camera.step_autorotate(mut cam, 0.09)
+                }
+            } else {
+                Camera.step_autorotate(mut cam, input.dt_sec)
+            }
         }
 
-        elapsed += input.dt_sec
+        let capture_idx = frame_count
+        elapsed += step_dt
         frame_count += 1
         if toast_timer > 0.0 {
             toast_timer -= input.dt_sec
@@ -440,6 +478,16 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
             toast_alpha: toast_alpha,
         }
         draw_ui_overlay(ui_state, scene.name, toast_text)
+
+        if cfg.capture_dir is .Some(cap_dir) {
+            let frame_path = format_frame_path(cap_dir, capture_idx)
+            let ok = save_screenshot(frame_path)?
+            if !ok {
+                std.sys.Stdio.eprintln("blood-3d-atlas: failed to save frame to $frame_path")
+                WinGl.end_frame()
+                return 1
+            }
+        }
 
         let is_final = cfg.frames > 0 && frame_count >= cfg.frames
         if is_final {
