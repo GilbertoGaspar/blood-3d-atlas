@@ -990,6 +990,48 @@ static float font_measure_text(const GlFontAtlas* font, const char* text) {
     return w;
 }
 
+static void font_truncate_ellipsis(
+    const GlFontAtlas* font,
+    const char* src,
+    float max_w,
+    char* out,
+    size_t out_cap
+) {
+    if (!out || out_cap == 0) return;
+    out[0] = '\0';
+    if (!src || src[0] == '\0' || max_w <= 0.0f) return;
+
+    if (!font || font->tex == 0 || font_measure_text(font, src) <= max_w) {
+        snprintf(out, out_cap, "%s", src);
+        return;
+    }
+
+    float dots_w = font_measure_text(font, "...");
+    if (dots_w >= max_w || out_cap <= 4) {
+        snprintf(out, out_cap, "...");
+        return;
+    }
+
+    float budget = max_w - dots_w;
+    float acc = 0.0f;
+    size_t i = 0;
+    size_t max_chars = out_cap - 4;
+    while (src[i] != '\0' && i < max_chars) {
+        unsigned char c = (unsigned char)src[i];
+        float adv = (c >= 32 && c <= 126) ? font->glyphs[c - 32].advance : 0.0f;
+        if (acc + adv > budget) {
+            break;
+        }
+        out[i] = src[i];
+        acc += adv;
+        i++;
+    }
+    out[i] = '.';
+    out[i + 1] = '.';
+    out[i + 2] = '.';
+    out[i + 3] = '\0';
+}
+
 static void ui_draw_text(const GlFontAtlas* font, float x, float y, const char* text) {
     if (!font || font->tex == 0 || !text || text[0] == '\0') return;
 
@@ -1153,26 +1195,7 @@ void win_gl_draw_ui(
         ui_fill_rect(0.0f, 0.0f, (float)w, 2.0f, 0.90f, 0.68f, 0.30f, 0.85f);
         ui_hline(0.0f, (float)w, tb_h - 1.0f, 0.32f, 0.38f, 0.50f, 0.55f);
 
-        // Left: Title + Scene name badge
-        glColor4f(0.98f, 0.84f, 0.52f, 1.0f);
-        const char* app_title = "BLOOD 3D ATLAS";
-        ui_draw_text(title_font, 14.0f, (tb_h - title_font->line_height) * 0.5f + 1.0f, app_title);
-
-        const char* sname = (scene_name && scene_name[0] != '\0') ? scene_name : "KayKit Dungeon";
-        char badge_buf[48];
-        snprintf(badge_buf, sizeof(badge_buf), "%.38s", sname);
-        float title_w = font_measure_text(title_font, app_title);
-        float badge_x = 14.0f + title_w + 16.0f;
-        float badge_txt_w = font_measure_text(mono_font, badge_buf);
-        float badge_w = badge_txt_w + 18.0f;
-        if (badge_w < 84.0f) badge_w = 84.0f;
-        if (badge_w > 280.0f) badge_w = 280.0f;
-        ui_fill_rect(badge_x, 8.0f, badge_w, 22.0f, 0.13f, 0.16f, 0.24f, 0.90f);
-        ui_stroke_rect(badge_x, 8.0f, badge_w, 22.0f, 0.38f, 0.45f, 0.60f, 0.50f);
-        glColor4f(0.84f, 0.90f, 0.98f, 0.95f);
-        ui_draw_text(mono_font, badge_x + (badge_w - badge_txt_w) * 0.5f, 8.0f + (22.0f - mono_font->line_height) * 0.5f, badge_buf);
-
-        // Right: Toolbar buttons (right-aligned)
+        // Right: Toolbar buttons (right-aligned) — lay out first to know remaining space for badge
         float bx = (float)w - 10.0f;
         const float by = 6.0f;
         const float bh = 26.0f;
@@ -1188,16 +1211,64 @@ void win_gl_draw_ui(
         ui_draw_button(bx, by, 100.0f, bh, "Open Folder", UI_ACTION_OPEN_FOLDER, 0);
         bx -= (86.0f + gap);
         ui_draw_button(bx, by, 86.0f, bh, "Open File", UI_ACTION_OPEN_FILE, 0);
+        float toolbar_buttons_left = bx;
 
-        // === 2. RIGHT-HAND OPTIONS PANEL (~260px wide) ===
+        // Left: Title + dynamic truncated Scene name badge
+        glColor4f(0.98f, 0.84f, 0.52f, 1.0f);
+        const char* app_title = "BLOOD 3D ATLAS";
+        ui_draw_text(title_font, 14.0f, (tb_h - title_font->line_height) * 0.5f + 1.0f, app_title);
+
+        const char* sname = (scene_name && scene_name[0] != '\0') ? scene_name : "KayKit Dungeon";
+        float title_w = font_measure_text(title_font, app_title);
+        float badge_x = 14.0f + title_w + 14.0f;
+        float avail_badge_w = toolbar_buttons_left - badge_x - 10.0f;
+        if (avail_badge_w >= 54.0f) {
+            float max_txt_w = avail_badge_w - 16.0f;
+            if (max_txt_w > 260.0f) max_txt_w = 260.0f;
+            char badge_buf[96];
+            font_truncate_ellipsis(mono_font, sname, max_txt_w, badge_buf, sizeof(badge_buf));
+            float badge_txt_w = font_measure_text(mono_font, badge_buf);
+            float badge_w = badge_txt_w + 16.0f;
+            if (badge_w > avail_badge_w) badge_w = avail_badge_w;
+            ui_fill_rect(badge_x, 8.0f, badge_w, 22.0f, 0.13f, 0.16f, 0.24f, 0.90f);
+            ui_stroke_rect(badge_x, 8.0f, badge_w, 22.0f, 0.38f, 0.45f, 0.60f, 0.50f);
+            glColor4f(0.84f, 0.90f, 0.98f, 0.95f);
+            ui_draw_text(mono_font, badge_x + (badge_w - badge_txt_w) * 0.5f, 8.0f + (22.0f - mono_font->line_height) * 0.5f, badge_buf);
+        }
+
+        // === 2. RIGHT-HAND OPTIONS PANEL (260px wide, responsive vertical spacing) ===
+        const float pw = 260.0f;
         if (st->show_options) {
-            const float pw = 260.0f;
             const float px = (float)w - pw;
             const float py = tb_h;
-            float ph = 532.0f;
+            const int compact = (h < 630) ? 1 : 0;
+
+            const float pad_x = 12.0f;
+            const float pad_top = compact ? 7.0f : 10.0f;
+            const float pad_bot = compact ? 8.0f : 11.0f;
+            const float btn_h = compact ? 21.0f : 26.0f;
+            const float btn_gap = compact ? 3.0f : 5.0f;
+            const float row_h = compact ? 20.0f : 24.0f;
+            const float row_gap = 2.0f;
+            const float hdr_line_gap = compact ? 2.0f : 3.0f;
+            const float hdr_after_gap = compact ? 4.0f : 7.0f;
+            const float sec_gap = compact ? 6.0f : 11.0f;
+            const float info_gap = compact ? 2.0f : 3.0f;
+            const float ui_lh = ui_font->line_height > 1.0f ? ui_font->line_height : 14.0f;
+            const float mono_lh = mono_font->line_height > 1.0f ? mono_font->line_height : 13.0f;
+            const float hdr_h = ui_lh + hdr_line_gap + hdr_after_gap;
+
+            // Compute exact required panel height so INFO is never clipped
+            float ph = pad_top;
+            ph += hdr_h + 3.0f * btn_h + 2.0f * btn_gap + (compact ? 2.0f : 4.0f) + mono_lh + sec_gap; // SCENE
+            ph += hdr_h + btn_h + sec_gap;                                                              // FLOORS
+            ph += hdr_h + 5.0f * row_h + 4.0f * row_gap + sec_gap;                                      // DISPLAY
+            ph += hdr_h + 2.0f * btn_h + btn_gap + sec_gap;                                             // CAMERA PRESETS
+            ph += hdr_h + 3.0f * mono_lh + 2.0f * info_gap + pad_bot;                                   // INFO
             if (py + ph > (float)h) {
                 ph = (float)h - py;
             }
+
             g_panel_x = px;
             g_panel_y = py;
             g_panel_w = pw;
@@ -1206,102 +1277,119 @@ void win_gl_draw_ui(
             ui_fill_rect(px, py, pw, ph, 0.055f, 0.063f, 0.094f, 0.88f);
             ui_stroke_rect(px, py, pw, ph, 0.30f, 0.36f, 0.48f, 0.50f);
 
-            const float pad = 12.0f;
-            const float inner_x = px + pad;
-            const float inner_w = pw - pad * 2.0f;
-            float cy = py + 10.0f;
+            const float inner_x = px + pad_x;
+            const float inner_w = pw - pad_x * 2.0f;
+            float cy = py + pad_top;
 
             // -- SECTION: SCENE --
             glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
             ui_draw_text(ui_font, inner_x, cy, "SCENE");
-            cy += ui_font->line_height + 3.0f;
+            cy += ui_lh + hdr_line_gap;
             ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += 8.0f;
+            cy += hdr_after_gap;
 
-            ui_draw_button(inner_x, cy, inner_w, 26.0f, "Open .OBJ / atlas.json", UI_ACTION_OPEN_FILE, 0);
-            cy += 31.0f;
-            ui_draw_button(inner_x, cy, inner_w, 26.0f, "Open Folder...", UI_ACTION_OPEN_FOLDER, 0);
-            cy += 31.0f;
-            ui_draw_button(inner_x, cy, inner_w, 26.0f, "Built-in Dungeon", UI_ACTION_LOAD_DEFAULT, 0);
-            cy += 30.0f;
+            ui_draw_button(inner_x, cy, inner_w, btn_h, "Open .OBJ / atlas.json", UI_ACTION_OPEN_FILE, 0);
+            cy += btn_h + btn_gap;
+            ui_draw_button(inner_x, cy, inner_w, btn_h, "Open Folder...", UI_ACTION_OPEN_FOLDER, 0);
+            cy += btn_h + btn_gap;
+            ui_draw_button(inner_x, cy, inner_w, btn_h, "Built-in Dungeon", UI_ACTION_LOAD_DEFAULT, 0);
+            cy += btn_h + (compact ? 2.0f : 4.0f);
 
             glColor4f(0.56f, 0.62f, 0.74f, 0.85f);
             ui_draw_text(mono_font, inner_x + 2.0f, cy, "Tip: Drag & drop files here");
-            cy += mono_font->line_height + 10.0f;
+            cy += mono_lh + sec_gap;
 
             // -- SECTION: FLOORS --
             glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
             ui_draw_text(ui_font, inner_x, cy, "FLOORS");
-            cy += ui_font->line_height + 3.0f;
+            cy += ui_lh + hdr_line_gap;
             ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += 8.0f;
+            cy += hdr_after_gap;
 
             float seg_gap = 6.0f;
             float seg_w = (inner_w - seg_gap * 2.0f) / 3.0f;
-            ui_draw_button(inner_x, cy, seg_w, 26.0f, "All", UI_ACTION_FLOOR_ALL, st->floor_filter == 0);
-            ui_draw_button(inner_x + seg_w + seg_gap, cy, seg_w, 26.0f, "1", UI_ACTION_FLOOR_1, st->floor_filter == 1);
-            ui_draw_button(inner_x + (seg_w + seg_gap) * 2.0f, cy, seg_w, 26.0f, "2", UI_ACTION_FLOOR_2, st->floor_filter == 2);
-            cy += 36.0f;
+            ui_draw_button(inner_x, cy, seg_w, btn_h, "All", UI_ACTION_FLOOR_ALL, st->floor_filter == 0);
+            ui_draw_button(inner_x + seg_w + seg_gap, cy, seg_w, btn_h, "1", UI_ACTION_FLOOR_1, st->floor_filter == 1);
+            ui_draw_button(inner_x + (seg_w + seg_gap) * 2.0f, cy, seg_w, btn_h, "2", UI_ACTION_FLOOR_2, st->floor_filter == 2);
+            cy += btn_h + sec_gap;
 
             // -- SECTION: DISPLAY --
             glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
             ui_draw_text(ui_font, inner_x, cy, "DISPLAY");
-            cy += ui_font->line_height + 3.0f;
+            cy += ui_lh + hdr_line_gap;
             ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += 6.0f;
+            cy += hdr_after_gap;
 
-            ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "3D Markers", UI_ACTION_TOGGLE_MARKERS, st->markers_on != 0);
-            cy += 26.0f;
-            ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "Floor Grid", UI_ACTION_TOGGLE_GRID, st->show_grid != 0);
-            cy += 26.0f;
-            ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "Wireframe", UI_ACTION_TOGGLE_WIREFRAME, st->wireframe != 0);
-            cy += 26.0f;
-            ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "Auto-Rotate", UI_ACTION_TOGGLE_AUTOROT, st->auto_rotate != 0);
-            cy += 26.0f;
-            ui_draw_toggle_row(inner_x, cy, inner_w, 24.0f, "Controls Bar", UI_ACTION_TOGGLE_CONTROLS, st->show_controls != 0);
-            cy += 32.0f;
+            ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "3D Markers", UI_ACTION_TOGGLE_MARKERS, st->markers_on != 0);
+            cy += row_h + row_gap;
+            ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Floor Grid", UI_ACTION_TOGGLE_GRID, st->show_grid != 0);
+            cy += row_h + row_gap;
+            ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Wireframe", UI_ACTION_TOGGLE_WIREFRAME, st->wireframe != 0);
+            cy += row_h + row_gap;
+            ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Auto-Rotate", UI_ACTION_TOGGLE_AUTOROT, st->auto_rotate != 0);
+            cy += row_h + row_gap;
+            ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Controls Bar", UI_ACTION_TOGGLE_CONTROLS, st->show_controls != 0);
+            cy += row_h + sec_gap;
 
             // -- SECTION: CAMERA PRESETS --
             glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
             ui_draw_text(ui_font, inner_x, cy, "CAMERA PRESETS");
-            cy += ui_font->line_height + 3.0f;
+            cy += ui_lh + hdr_line_gap;
             ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += 8.0f;
+            cy += hdr_after_gap;
 
             float half_w = (inner_w - 6.0f) * 0.5f;
-            ui_draw_button(inner_x, cy, half_w, 25.0f, "Isometric", UI_ACTION_CAM_ISO, 0);
-            ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, 25.0f, "Top-Down", UI_ACTION_CAM_TOP, 0);
-            cy += 30.0f;
-            ui_draw_button(inner_x, cy, half_w, 25.0f, "Front", UI_ACTION_CAM_FRONT, 0);
-            ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, 25.0f, "Reset", UI_ACTION_RESET_CAM, 0);
-            cy += 35.0f;
+            ui_draw_button(inner_x, cy, half_w, btn_h, "Isometric", UI_ACTION_CAM_ISO, 0);
+            ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, btn_h, "Top-Down", UI_ACTION_CAM_TOP, 0);
+            cy += btn_h + btn_gap;
+            ui_draw_button(inner_x, cy, half_w, btn_h, "Front", UI_ACTION_CAM_FRONT, 0);
+            ui_draw_button(inner_x + half_w + 6.0f, cy, half_w, btn_h, "Reset", UI_ACTION_RESET_CAM, 0);
+            cy += btn_h + sec_gap;
 
             // -- SECTION: INFO --
             glColor4f(0.95f, 0.78f, 0.42f, 0.98f);
             ui_draw_text(ui_font, inner_x, cy, "INFO");
-            cy += ui_font->line_height + 3.0f;
+            cy += ui_lh + hdr_line_gap;
             ui_hline(inner_x, inner_x + inner_w, cy, 0.34f, 0.40f, 0.54f, 0.40f);
-            cy += 7.0f;
+            cy += hdr_after_gap;
 
-            char info1[80];
+            char info1_raw[160];
+            char info1[160];
             char info2[80];
             char info3[80];
-            snprintf(info1, sizeof(info1), "Scene: %.28s", sname);
+            snprintf(info1_raw, sizeof(info1_raw), "Scene: %s", sname);
+            font_truncate_ellipsis(mono_font, info1_raw, inner_w, info1, sizeof(info1));
             snprintf(info2, sizeof(info2), "Triangles: %d", st->triangle_count);
             snprintf(info3, sizeof(info3), "Markers: %d  |  FPS: %d", st->marker_count, st->fps);
 
             glColor4f(0.80f, 0.85f, 0.94f, 0.94f);
             ui_draw_text(mono_font, inner_x, cy, info1);
-            cy += mono_font->line_height + 3.0f;
+            cy += mono_lh + info_gap;
             ui_draw_text(mono_font, inner_x, cy, info2);
-            cy += mono_font->line_height + 3.0f;
+            cy += mono_lh + info_gap;
             ui_draw_text(mono_font, inner_x, cy, info3);
         }
 
-        // === 3. COMPACT BOTTOM-LEFT CONTROLS STRIP ===
-        if (st->show_controls) {
-            const char* ctrl_str = "L-Drag: Orbit  |  R-Drag: Pan  |  Scroll: Zoom  |  WASD/QE: Fly  |  H: Toggle UI";
-            float ctrl_txt_w = font_measure_text(mono_font, ctrl_str);
+        // === 3. COMPACT BOTTOM-LEFT CONTROLS STRIP (viewport-aware, never collides with Options panel) ===
+        float vp_w = st->show_options ? ((float)w - pw) : (float)w;
+        if (st->show_controls && vp_w > 120.0f) {
+            const char* ctrl_full  = "L-Drag: Orbit  |  R-Drag: Pan  |  Scroll: Zoom  |  WASD/QE: Fly  |  H: Toggle UI";
+            const char* ctrl_med   = "L-Drag: Orbit | R-Drag: Pan | Scroll: Zoom | WASD/QE | H: UI";
+            const char* ctrl_short = "Orbit/Pan/Zoom | WASD/QE | H: UI";
+
+            float max_bar_w = vp_w - 24.0f;
+            float max_txt_w = max_bar_w - 22.0f;
+            const char* chosen = ctrl_full;
+            if (font_measure_text(mono_font, chosen) > max_txt_w) {
+                chosen = ctrl_med;
+            }
+            if (font_measure_text(mono_font, chosen) > max_txt_w) {
+                chosen = ctrl_short;
+            }
+
+            char ctrl_buf[128];
+            font_truncate_ellipsis(mono_font, chosen, max_txt_w, ctrl_buf, sizeof(ctrl_buf));
+            float ctrl_txt_w = font_measure_text(mono_font, ctrl_buf);
             const float cw = ctrl_txt_w + 22.0f;
             const float ch = 26.0f;
             const float cx = 12.0f;
@@ -1309,20 +1397,28 @@ void win_gl_draw_ui(
             ui_fill_rect(cx, cy, cw, ch, 0.055f, 0.063f, 0.094f, 0.84f);
             ui_stroke_rect(cx, cy, cw, ch, 0.32f, 0.38f, 0.50f, 0.45f);
             glColor4f(0.80f, 0.86f, 0.95f, 0.94f);
-            ui_draw_text(mono_font, cx + 11.0f, cy + (ch - mono_font->line_height) * 0.5f, ctrl_str);
+            ui_draw_text(mono_font, cx + 11.0f, cy + (ch - mono_font->line_height) * 0.5f, ctrl_buf);
         }
     }
 
-    // === 4. STATUS TOAST (bottom-center) ===
+    // === 4. STATUS TOAST (centered in visible 3D viewport, never collides with Options panel) ===
     if (toast_text && toast_text[0] != '\0' && st->toast_alpha > 0.01f) {
         float a = st->toast_alpha;
         if (a > 1.0f) a = 1.0f;
-        float toast_txt_w = font_measure_text(ui_font, toast_text);
+        float vp_w = (st->show_ui && st->show_options) ? ((float)w - 260.0f) : (float)w;
+        float max_toast_w = vp_w - 28.0f;
+        if (max_toast_w < 120.0f) max_toast_w = 120.0f;
+
+        char toast_buf[160];
+        font_truncate_ellipsis(ui_font, toast_text, max_toast_w - 28.0f, toast_buf, sizeof(toast_buf));
+        float toast_txt_w = font_measure_text(ui_font, toast_buf);
         float tw = toast_txt_w + 28.0f;
-        if (tw < 140.0f) tw = 140.0f;
-        if (tw > (float)w - 40.0f) tw = (float)w - 40.0f;
+        if (tw < 120.0f) tw = 120.0f;
+        if (tw > max_toast_w) tw = max_toast_w;
+
         float th = 30.0f;
-        float tx = ((float)w - tw) * 0.5f;
+        float tx = (vp_w - tw) * 0.5f;
+        if (tx < 12.0f) tx = 12.0f;
         float ty = (float)h - th - 48.0f;
 
         int is_err = (strncmp(toast_text, "Error", 5) == 0 || strncmp(toast_text, "Failed", 6) == 0);
@@ -1334,7 +1430,7 @@ void win_gl_draw_ui(
             ui_stroke_rect(tx, ty, tw, th, 0.92f, 0.72f, 0.34f, 0.90f * a);
             glColor4f(0.96f, 0.94f, 0.86f, a);
         }
-        ui_draw_text(ui_font, tx + (tw - toast_txt_w) * 0.5f, ty + (th - ui_font->line_height) * 0.5f, toast_text);
+        ui_draw_text(ui_font, tx + (tw - toast_txt_w) * 0.5f, ty + (th - ui_font->line_height) * 0.5f, toast_buf);
     }
 
     glMatrixMode(GL_MODELVIEW);
