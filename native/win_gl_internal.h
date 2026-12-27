@@ -10,6 +10,7 @@
 
 typedef struct WinGlInput {
     float dt_sec;
+    float raw_dt_sec;
     float drag_dx;
     float drag_dy;
     float pan_dx;
@@ -36,6 +37,7 @@ typedef struct WinGlUiState {
     int32_t wireframe;
     int32_t auto_rotate;
     int32_t show_controls;
+    int32_t vsync_on;
     int32_t triangle_count;
     int32_t marker_count;
     int32_t fps;
@@ -60,7 +62,8 @@ enum {
     UI_ACTION_CAM_ISO          = 14,
     UI_ACTION_CAM_TOP          = 15,
     UI_ACTION_CAM_FRONT        = 16,
-    UI_ACTION_SHOW_UI          = 17
+    UI_ACTION_SHOW_UI          = 17,
+    UI_ACTION_TOGGLE_VSYNC     = 18
 };
 
 typedef struct UiRect {
@@ -91,10 +94,13 @@ typedef struct GlFontAtlas {
     GlGlyph glyphs[96]; // ASCII 32..127
 } GlFontAtlas;
 
+typedef BOOL (WINAPI *PFNWGLSWAPINTERVALEXTPROC)(int);
+
 typedef struct WinGlState {
     HWND hwnd;
     HDC hdc;
     HGLRC hglrc;
+    PFNWGLSWAPINTERVALEXTPROC swap_interval_fn;
     int32_t running;
     int32_t width;
     int32_t height;
@@ -170,6 +176,8 @@ int32_t win_gl_hit_test_ui(float mx, float my);
 int32_t win_gl_open(int32_t width, int32_t height, const char* title);
 void win_gl_close(void);
 int32_t win_gl_poll(WinGlInput* out);
+void win_gl_set_vsync(int32_t enabled);
+void win_gl_reset_frame_timer(void);
 void win_gl_set_render_opts(int32_t show_grid, int32_t wireframe);
 void win_gl_begin_frame(
     float ex, float ey, float ez,

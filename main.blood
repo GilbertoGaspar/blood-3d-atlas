@@ -92,7 +92,10 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
     let wireframe: bool = cfg.wireframe
     let auto_rotate: bool = cfg.autorotate
     let show_controls: bool = true
+    let vsync: bool = cfg.vsync
     let capturing: bool = cfg.capture_dir.is_some()
+
+    WinGl.set_vsync(if vsync { 1 } else { 0 })
 
     if cfg.capture_dir is .Some(cap_dir) {
         std.sys.Fs.make_dir_all(cap_dir)?
@@ -107,10 +110,76 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
 
     let elapsed: f32 = 0.0
     let frame_count: u64 = 0
-    let fps_accum_time: f32 = 0.0
-    let fps_accum_frames: i32 = 0
-    let current_fps: i32 = 60
+    let fps_ema: f32 = 0.0
+    let fps_display_timer: f32 = 0.0
+    let current_fps: i32 = 0
     let input = WinGlInput.zero()
+
+    // Warm up GPU & measure steady render FPS before capture so frame 0 shows accurate FPS
+    if capturing {
+        let warm_i: u64 = 0
+        let warm_time: f32 = 0.0
+        let warm_samples: i32 = 0
+        WinGl.set_render_opts(
+            if show_grid { 1 } else { 0 },
+            if wireframe { 1 } else { 0 },
+        )
+        while warm_i < 20 {
+            if WinGl.poll(mut input) == 0 {
+                return 0
+            }
+            if warm_i >= 4 {
+                warm_time += input.raw_dt_sec
+                warm_samples += 1
+            }
+            let w_eye = Camera.eye(cam)
+            let w_tgt = Camera.target(cam)
+            WinGl.begin_frame(
+                w_eye.x, w_eye.y, w_eye.z,
+                w_tgt.x, w_tgt.y, w_tgt.z,
+                input.width, input.height,
+                0.07, 0.08, 0.12,
+            )
+            let w_verts = Scene.verts_for_floor(scene, floor)
+            let w_vc = Scene.vertex_count(scene, floor).to_i32()
+            if w_vc > 0 {
+                WinGl.draw_triangles(w_verts, w_vc)
+            }
+            if show_markers {
+                let w_markers = Scene.markers(scene)
+                for m in w_markers {
+                    if floor == 0 || m.floor == floor {
+                        WinGl.draw_marker(m.x, m.y, m.z, m.size, m.r, m.g, m.b, 0.0)
+                    }
+                }
+            }
+            let w_ui = WinGlUiState {
+                width: input.width,
+                height: input.height,
+                floor_filter: floor,
+                markers_on: if show_markers { 1 } else { 0 },
+                show_ui: if show_ui { 1 } else { 0 },
+                show_options: if show_options { 1 } else { 0 },
+                show_grid: if show_grid { 1 } else { 0 },
+                wireframe: if wireframe { 1 } else { 0 },
+                auto_rotate: if auto_rotate { 1 } else { 0 },
+                show_controls: if show_controls { 1 } else { 0 },
+                vsync_on: if vsync { 1 } else { 0 },
+                triangle_count: Scene.triangle_count(scene, floor).to_i32(),
+                marker_count: Scene.markers(scene).len().to_i32(),
+                fps: current_fps,
+                toast_alpha: 0.0,
+            }
+            draw_ui_overlay(w_ui, scene.name, "")
+            WinGl.end_frame()
+            warm_i += 1
+        }
+        if warm_samples > 0 && warm_time > 0.0 {
+            fps_ema = warm_samples.to_f32() / warm_time
+            current_fps = (fps_ema + 0.5).to_i32()
+        }
+        WinGl.reset_frame_timer()
+    }
 
     while WinGl.poll(mut input) != 0 {
         let pending_load: Option<str> = poll_dropped_path()
@@ -181,6 +250,17 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
             auto_rotate = !auto_rotate
         } else if act == UI_ACTION_TOGGLE_CONTROLS {
             show_controls = !show_controls
+        } else if act == UI_ACTION_TOGGLE_VSYNC {
+            vsync = !vsync
+            WinGl.set_vsync(if vsync { 1 } else { 0 })
+            fps_ema = 0.0
+            fps_display_timer = 0.0
+            if vsync {
+                toast_text = "VSync: ON"
+            } else {
+                toast_text = "Unlimited FPS (VSync: OFF)"
+            }
+            toast_timer = 2.5
         } else if act == UI_ACTION_CAM_ISO {
             Camera.set_isometric(mut cam, scene.bounds)
         } else if act == UI_ACTION_CAM_TOP {
@@ -246,12 +326,25 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
             }
         }
 
-        fps_accum_time += input.dt_sec
-        fps_accum_frames += 1
-        if fps_accum_time >= 0.25 {
-            current_fps = (fps_accum_frames.to_f32() / fps_accum_time + 0.5).to_i32()
-            fps_accum_time = 0.0
-            fps_accum_frames = 0
+        // Accurate, steady FPS measurement using unclamped raw_dt_sec
+        // (During --capture-dir, keep the warm-up measured GPU render FPS steady without BMP disk I/O skew)
+        if !capturing {
+            if frame_count >= 2 && input.raw_dt_sec > 0.0 {
+                let inst_fps = 1.0 / input.raw_dt_sec
+                if fps_ema <= 0.0 {
+                    fps_ema = inst_fps
+                    current_fps = (fps_ema + 0.5).to_i32()
+                } else {
+                    fps_ema = fps_ema * 0.88 + inst_fps * 0.12
+                }
+                fps_display_timer += input.raw_dt_sec
+                if fps_display_timer >= 0.20 {
+                    current_fps = (fps_ema + 0.5).to_i32()
+                    fps_display_timer = 0.0
+                }
+            } else if current_fps == 0 && input.raw_dt_sec > 0.0 {
+                current_fps = (1.0 / input.raw_dt_sec + 0.5).to_i32()
+            }
         }
 
         WinGl.set_render_opts(
@@ -311,6 +404,7 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
             wireframe: if wireframe { 1 } else { 0 },
             auto_rotate: if auto_rotate { 1 } else { 0 },
             show_controls: if show_controls { 1 } else { 0 },
+            vsync_on: if vsync { 1 } else { 0 },
             triangle_count: Scene.triangle_count(scene, floor).to_i32(),
             marker_count: visible_markers,
             fps: current_fps,
@@ -341,6 +435,11 @@ priv fn run_atlas(cfg: CliConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, WinGl
         }
 
         WinGl.end_frame()
+
+        if capturing {
+            // Exclude BMP disk write time from next frame's render-time FPS sample
+            WinGl.reset_frame_timer()
+        }
 
         if is_final {
             break

@@ -16,10 +16,12 @@ pub const UI_ACTION_CAM_ISO: i32 = 14
 pub const UI_ACTION_CAM_TOP: i32 = 15
 pub const UI_ACTION_CAM_FRONT: i32 = 16
 pub const UI_ACTION_SHOW_UI: i32 = 17
+pub const UI_ACTION_TOGGLE_VSYNC: i32 = 18
 
 @repr(C) @derive(Copy)
 pub struct WinGlInput {
     pub dt_sec: f32
+    pub raw_dt_sec: f32
     pub drag_dx: f32
     pub drag_dy: f32
     pub pan_dx: f32
@@ -38,6 +40,7 @@ pub struct WinGlInput {
 pub fn WinGlInput.zero() -> WinGlInput {
     WinGlInput {
         dt_sec: 0.0,
+        raw_dt_sec: 0.0,
         drag_dx: 0.0,
         drag_dy: 0.0,
         pan_dx: 0.0,
@@ -66,6 +69,7 @@ pub struct WinGlUiState {
     pub wireframe: i32
     pub auto_rotate: i32
     pub show_controls: i32
+    pub vsync_on: i32
     pub triangle_count: i32
     pub marker_count: i32
     pub fps: i32
@@ -75,6 +79,8 @@ pub struct WinGlUiState {
 pub extern service WinGl {
     fn open(width: i32, height: i32, title: std.ffi.CStr) -> i32 = "win_gl_open"
     fn poll(mut out: WinGlInput) -> i32 = "win_gl_poll"
+    fn set_vsync(enabled: i32) -> () = "win_gl_set_vsync"
+    fn reset_frame_timer() -> () = "win_gl_reset_frame_timer"
     fn set_render_opts(show_grid: i32, wireframe: i32) -> () = "win_gl_set_render_opts"
     fn begin_frame(
         ex: f32,

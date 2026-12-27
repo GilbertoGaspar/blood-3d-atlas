@@ -161,6 +161,7 @@ void win_gl_close(void) {
         wglDeleteContext(g_win.hglrc);
         g_win.hglrc = NULL;
     }
+    g_win.swap_interval_fn = NULL;
     if (g_win.hdc && g_win.hwnd) {
         ReleaseDC(g_win.hwnd, g_win.hdc);
         g_win.hdc = NULL;
@@ -266,6 +267,12 @@ int32_t win_gl_open(int32_t width, int32_t height, const char* title) {
         return 0;
     }
 
+    PROC swap_proc = wglGetProcAddress("wglSwapIntervalEXT");
+    g_win.swap_interval_fn = NULL;
+    if (swap_proc) {
+        memcpy(&g_win.swap_interval_fn, &swap_proc, sizeof(g_win.swap_interval_fn));
+    }
+
     ShowWindow(g_win.hwnd, SW_SHOW);
     UpdateWindow(g_win.hwnd);
 
@@ -312,11 +319,14 @@ int32_t win_gl_poll(WinGlInput* out) {
     }
 
     float dt = 1.0f / 60.0f;
+    float raw_dt = 1.0f / 60.0f;
     if (g_win.qpc_ready && g_win.qpc_freq.QuadPart > 0) {
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         double elapsed = (double)(now.QuadPart - g_win.qpc_prev.QuadPart) / (double)g_win.qpc_freq.QuadPart;
         g_win.qpc_prev = now;
+        double raw = elapsed < 1e-7 ? 1e-7 : elapsed;
+        raw_dt = (float)raw;
         if (elapsed < 0.0001) elapsed = 0.0001;
         if (elapsed > 0.1) elapsed = 0.1;
         dt = (float)elapsed;
@@ -335,6 +345,7 @@ int32_t win_gl_poll(WinGlInput* out) {
 
     if (out) {
         out->dt_sec = dt;
+        out->raw_dt_sec = raw_dt;
         out->drag_dx = g_win.drag_dx;
         out->drag_dy = g_win.drag_dy;
         out->pan_dx = g_win.pan_dx;
@@ -362,6 +373,18 @@ int32_t win_gl_poll(WinGlInput* out) {
     g_win.ui_action = UI_ACTION_NONE;
 
     return g_win.running;
+}
+
+void win_gl_set_vsync(int32_t enabled) {
+    if (g_win.swap_interval_fn) {
+        g_win.swap_interval_fn(enabled ? 1 : 0);
+    }
+}
+
+void win_gl_reset_frame_timer(void) {
+    if (g_win.qpc_ready) {
+        QueryPerformanceCounter(&g_win.qpc_prev);
+    }
 }
 
 int32_t win_gl_take_dropped_path(char* out, int32_t cap) {

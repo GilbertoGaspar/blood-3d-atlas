@@ -130,7 +130,8 @@ static void ui_draw_toggle_row(
     ui_draw_text(ui_f, x + 8.0f, y + (h - ui_f->line_height) * 0.5f, label);
 
     float pill_w = 38.0f;
-    float pill_h = 18.0f;
+    float pill_h = h < 19.0f ? (h - 2.0f) : 18.0f;
+    if (pill_h < 13.0f) pill_h = 13.0f;
     float pill_x = x + w - pill_w - 6.0f;
     float pill_y = y + (h - pill_h) * 0.5f;
     if (on) {
@@ -265,15 +266,15 @@ void win_gl_draw_ui(
             const int show_tip = (h >= 510) ? 1 : 0;
 
             const float pad_x = 12.0f;
-            const float pad_top = ultra_compact ? 5.0f : (compact ? 7.0f : 10.0f);
-            const float pad_bot = ultra_compact ? 6.0f : (compact ? 8.0f : 11.0f);
-            const float btn_h = ultra_compact ? 19.0f : (compact ? 21.0f : 26.0f);
+            const float pad_top = ultra_compact ? 4.0f : (compact ? 6.0f : 10.0f);
+            const float pad_bot = ultra_compact ? 5.0f : (compact ? 7.0f : 11.0f);
+            const float btn_h = ultra_compact ? 18.0f : (compact ? 20.0f : 26.0f);
             const float btn_gap = ultra_compact ? 2.0f : (compact ? 3.0f : 5.0f);
-            const float row_h = ultra_compact ? 18.0f : (compact ? 20.0f : 24.0f);
+            const float row_h = ultra_compact ? 17.0f : (compact ? 19.0f : 24.0f);
             const float row_gap = ultra_compact ? 1.0f : 2.0f;
-            const float hdr_line_gap = compact ? 2.0f : 3.0f;
+            const float hdr_line_gap = ultra_compact ? 1.0f : (compact ? 2.0f : 3.0f);
             const float hdr_after_gap = ultra_compact ? 3.0f : (compact ? 4.0f : 7.0f);
-            const float sec_gap = ultra_compact ? 4.0f : (compact ? 6.0f : 11.0f);
+            const float sec_gap = ultra_compact ? 3.0f : (compact ? 5.0f : 11.0f);
             const float info_gap = ultra_compact ? 1.0f : (compact ? 2.0f : 3.0f);
             const float ui_lh = ui_font->line_height > 1.0f ? ui_font->line_height : 14.0f;
             const float mono_lh = mono_font->line_height > 1.0f ? mono_font->line_height : 13.0f;
@@ -282,7 +283,7 @@ void win_gl_draw_ui(
             float ph = pad_top;
             ph += hdr_h + 3.0f * btn_h + 2.0f * btn_gap + (show_tip ? ((compact ? 2.0f : 4.0f) + mono_lh) : 0.0f) + sec_gap;
             ph += hdr_h + btn_h + sec_gap;
-            ph += hdr_h + 5.0f * row_h + 4.0f * row_gap + sec_gap;
+            ph += hdr_h + 6.0f * row_h + 5.0f * row_gap + sec_gap;
             ph += hdr_h + 2.0f * btn_h + btn_gap + sec_gap;
             ph += hdr_h + 3.0f * mono_lh + 2.0f * info_gap + pad_bot;
             if (py + ph > (float)h) {
@@ -387,6 +388,10 @@ void win_gl_draw_ui(
             cy += row_h + row_gap;
             if (cy + row_h <= panel_bottom) {
                 ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "Controls Bar", UI_ACTION_TOGGLE_CONTROLS, st->show_controls != 0);
+            }
+            cy += row_h + row_gap;
+            if (cy + row_h <= panel_bottom) {
+                ui_draw_toggle_row(inner_x, cy, inner_w, row_h, "VSync", UI_ACTION_TOGGLE_VSYNC, st->vsync_on != 0);
             }
             cy += row_h + sec_gap;
 
